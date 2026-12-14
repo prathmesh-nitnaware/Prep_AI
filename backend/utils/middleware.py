@@ -52,11 +52,55 @@ logger = setup_logger()
 
 
 from utils.cache import default_cache, CacheBackend
-from utils.rate_limiter import default_rate_limiter, RateLimiterBackend
+from utils.rate_limiter import default_rate_limiter, default_auth_rate_limiter, RateLimiterBackend
+import os
 
 # Expose backend singletons
 _rate_limiter = default_rate_limiter
+_auth_rate_limiter = default_auth_rate_limiter
 _cache = default_cache
+
+
+def get_client_ip() -> str:
+    """
+    Extracts client IP without trusting arbitrary client-supplied forwarding headers.
+    Only honors X-Forwarded-For when TRUST_PROXY_COUNT > 0, taking the hop
+    appended by the trusted proxy chain from the right.
+    """
+    remote_ip = (request.remote_addr or "0.0.0.0").strip()
+    try:
+        trust_proxy_count = max(0, int(os.getenv("TRUST_PROXY_COUNT", "0")))
+    except ValueError:
+        trust_proxy_count = 0
+
+    if trust_proxy_count <= 0:
+        return remote_ip
+
+    xff = request.headers.get("X-Forwarded-For", "")
+    if not xff:
+        return remote_ip
+
+    hops = [part.strip() for part in xff.split(",") if part.strip()]
+    if not hops:
+        return remote_ip
+
+    if len(hops) >= trust_proxy_count:
+        return hops[-trust_proxy_count]
+    return hops[0]
+
+
+def _check_rate_limit(limiter: RateLimiterBackend, key: str, retry_after: int):
+    if not limiter.is_allowed(key):
+        remaining = limiter.remaining(key)
+        logger.warning("Rate limit exceeded", extra={"ip": key, "endpoint": request.path})
+        resp = jsonify({
+            "error": "Too many requests. Please slow down.",
+            "retry_after_seconds": retry_after
+        })
+        resp.headers["X-RateLimit-Remaining"] = str(remaining)
+        resp.headers["Retry-After"] = str(retry_after)
+        return resp, 429
+    return None
 
 
 def rate_limit(fn):
@@ -70,17 +114,24 @@ def rate_limit(fn):
     """
     @functools.wraps(fn)
     def wrapper(*args, **kwargs):
-        ip = request.headers.get("X-Forwarded-For", request.remote_addr or "0.0.0.0").split(",")[0].strip()
-        if not _rate_limiter.is_allowed(ip):
-            remaining = _rate_limiter.remaining(ip)
-            logger.warning("Rate limit exceeded", extra={"ip": ip, "endpoint": request.path})
-            resp = jsonify({
-                "error": "Too many requests. Please slow down.",
-                "retry_after_seconds": 5
-            })
-            resp.headers["X-RateLimit-Remaining"] = str(remaining)
-            resp.headers["Retry-After"] = "5"
-            return resp, 429
+        ip = get_client_ip()
+        limited = _check_rate_limit(_rate_limiter, ip, retry_after=5)
+        if limited is not None:
+            return limited
+        return fn(*args, **kwargs)
+    return wrapper
+
+
+def auth_rate_limit(fn):
+    """
+    Strict rate limiter for authentication endpoints (login, signup, password reset, Google auth).
+    """
+    @functools.wraps(fn)
+    def wrapper(*args, **kwargs):
+        ip = get_client_ip()
+        limited = _check_rate_limit(_auth_rate_limiter, f"auth:{ip}", retry_after=30)
+        if limited is not None:
+            return limited
         return fn(*args, **kwargs)
     return wrapper
 
@@ -162,7 +213,7 @@ def register_request_logger(app):
     @app.after_request
     def _after(response):
         latency_ms = round((time.monotonic() - getattr(g, "start_time", time.monotonic())) * 1000, 2)
-        ip = request.headers.get("X-Forwarded-For", request.remote_addr or "")
+        ip = get_client_ip()
         logger.info(
             f"{request.method} {request.path} → {response.status_code}",
             extra={
@@ -171,7 +222,7 @@ def register_request_logger(app):
                 "method":     request.method,
                 "status":     response.status_code,
                 "latency_ms": latency_ms,
-                "ip":         ip.split(",")[0].strip(),
+                "ip":         ip,
             }
         )
         response.headers["X-Request-ID"] = getattr(g, "request_id", "")

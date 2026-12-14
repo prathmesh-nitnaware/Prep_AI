@@ -11,8 +11,9 @@ Prep AI is a professional, minimalist technical interview preparation platform d
 The project is structured as a consolidated monorepo with an orchestrator at the root level.
 
 - **Frontend**: Located in `/frontend`. A React 18 + Vite application using a specialized "Executive Light" UI aesthetic.
-- **Backend**: Located in `/backend`. A Flask-based REST API that communicates with MongoDB and AI providers.
+- **Backend**: Located in `/backend`. A Flask-based REST API communicating with Neon PostgreSQL (`psycopg2` connection pool) and AI providers (Gemini + Ollama).
 - **ML / Training**: Specialized modules for behavioral analysis (eye tracking, posture) and dataset management.
+- **Session Recordings**: Optional WebM recordings are disabled by default, require explicit user opt-in consent, are stored in owner-scoped private storage (`backend/storage/recordings/`), and are physically purged after `RECORDING_RETENTION_DAYS` (default `30` days) via startup cleanup, opportunistic periodic cleanup, retrieval expiry checks, and manual/session deletion.
 
 ---
 
@@ -45,9 +46,9 @@ A "HackerRank-style" environment for practicing data structures and algorithms.
 
 ### Backend
 - **Framework**: Flask
-- **Database**: MongoDB
-- **AI Logic**: Ollama (primary local client), Google GenAI SDK (Alpha/Beta)
-- **PDF Processing**: PyMuPDF (fitz)
+- **Database**: Neon PostgreSQL (`psycopg2` connection pool)
+- **AI Logic**: Google GenAI SDK (`gemini-2.0-flash`) and Ollama (`llama3:8b`)
+- **PDF Processing**: PyMuPDF (`fitz`)
 - **Environment**: Python 3.x (with `.venv` support)
 
 ---
@@ -83,5 +84,14 @@ The project has been refactored to use a **Unified AI Provider System**:
 ## 7. Operational Commands
 - **Install All**: `npm run install-all` (Root level)
 - **Start Dev Stack**: `npm run dev` (Root level - launches both Frontend & Backend)
-- **Backend Direct**: `python backend/app.py`
+- **Backend Direct**: `python backend/main.py`
 - **Frontend Direct**: `npm run dev --prefix frontend`
+
+---
+
+## 8. Engineering Remediation Roadmap
+- **Phase 1 & 1.1 — Critical Security Remediation (`Complete`)**: Backend Google ID token verification, production secret/debug enforcement, strict `Bearer` + access-type JWT validation, admin RBAC, CORS hardening, rate limiting, and sanitized auth error handling.
+- **Phase 2 — Interview Lifecycle, Telemetry, Reporting & Recording Privacy (`Complete`)**: Sequential answer submission, duplicate/skip/ceiling guards, strict AI schema validation with explicit `503` unavailability states, typed-mode/hardware telemetry accuracy, consent-gated WebM storage with path-traversal protection and physical retention cleanup (`RECORDING_RETENTION_DAYS=30`), and refresh/session recovery.
+- **Phase 3 — AI orchestration and provider reliability (`Next`)**: Unified provider factory/router alignment, bounded retries/timeouts, usage/cost accounting audit, and deterministic error isolation across remaining AI consumers.
+- **Phase 4 — ATS and Coding Dojo (`Planned`)**: Explainable ATS keyword/skill scoring pipeline hardening and isolated sandboxed execution architecture for Coding Dojo submissions.
+- **Phase 5 — Integration testing and release preparation (`Planned`)**: End-to-end verification, documentation alignment, static/security checks, and production readiness validation.

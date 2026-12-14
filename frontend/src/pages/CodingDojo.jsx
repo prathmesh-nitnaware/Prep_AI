@@ -32,6 +32,118 @@ const SUPPORTED_LANGUAGES = {
   cpp: 'C++'
 };
 
+export const extractCodingError = (err) => {
+  const payload = err?.response?.data && typeof err.response.data === 'object' ? err.response.data : err;
+  const status = err?.response?.status ?? payload?.status ?? null;
+  const backendError =
+    (typeof payload?.error === 'string' && payload.error.trim()) ||
+    (typeof payload?.message === 'string' && payload.message.trim()) ||
+    '';
+
+  if (payload?.ai_unavailable === true || status === 503) {
+    return backendError || 'AI code evaluation is temporarily unavailable. Please try again shortly.';
+  }
+  if (payload?.networkError || (!status && !err?.response)) {
+    return backendError && backendError !== 'Server error'
+      ? `Network error: ${backendError}. Please verify backend connectivity.`
+      : 'Unable to reach the server. Please check your connection and try again.';
+  }
+  if (backendError) {
+    return backendError;
+  }
+  return 'Code evaluation failed. Please review your submission and try again.';
+};
+
+const parseMetricScore = (val) => {
+  if (val === null || val === undefined || typeof val === 'boolean') return null;
+  if (typeof val === 'number') {
+    return Number.isFinite(val) ? Math.max(0, Math.min(10, Math.round(val))) : null;
+  }
+  if (typeof val === 'string' && val.trim()) {
+    const parsed = Number(val.trim());
+    return Number.isFinite(parsed) ? Math.max(0, Math.min(10, Math.round(parsed))) : null;
+  }
+  return null;
+};
+
+export const normalizeCodingResult = (raw) => {
+  if (!raw || typeof raw !== 'object') return null;
+  const rawList = Array.isArray(raw.suggestions)
+    ? raw.suggestions
+    : (Array.isArray(raw.improvements) ? raw.improvements : []);
+  const suggestions = rawList
+    .filter((item) => typeof item === 'string' || typeof item === 'number')
+    .map((item) => String(item).trim())
+    .filter(Boolean);
+
+  return {
+    success: Boolean(raw.success),
+    clarity_score: parseMetricScore(raw.clarity_score ?? raw.clarity),
+    confidence_score: parseMetricScore(raw.confidence_score ?? raw.confidence),
+    feedback: typeof raw.feedback === 'string' ? raw.feedback.trim() : '',
+    suggestions,
+  };
+};
+
+export const CodingResultsView = ({ result, submissionError }) => {
+  if (submissionError) {
+    return (
+      <div className="results-view fade-in">
+        <div className="status-banner failure">
+          <RotateCcw size={28}/>
+          <div>
+            <h3>Evaluation Unavailable</h3>
+            <p>{submissionError}</p>
+          </div>
+        </div>
+      </div>
+    );
+  }
+  if (!result) return null;
+  return (
+    <div className="results-view fade-in">
+      <div className={`status-banner ${result.success ? 'success' : 'failure'}`}>
+        {result.success ? <CheckCircle size={28}/> : <RotateCcw size={28}/>}
+        <div>
+          <h3>{result.success ? "AI Review Passed" : "Revision Suggested"}</h3>
+          <p>
+            {result.success
+              ? "Static AI logic review passed (no live runtime test execution occurred)."
+              : "Static AI review identified potential logic or edge-case issues."}
+          </p>
+        </div>
+      </div>
+
+      <div className="metrics-grid">
+         <div className="metric-card">
+            <span className="m-label">LOGIC_SCORE</span>
+            <span className="m-val">{result.clarity_score !== null ? `${result.clarity_score}/10` : 'N/A'}</span>
+         </div>
+         <div className="metric-card">
+            <span className="m-label">EFFICIENCY</span>
+            <span className="m-val">{result.confidence_score !== null ? `${result.confidence_score}/10` : 'N/A'}</span>
+         </div>
+      </div>
+
+      <div className="improvements-list">
+        <h4>SUGGESTED OPTIMIZATIONS</h4>
+        {result.suggestions.length > 0 ? (
+          result.suggestions.map((imp, i) => (
+            <div key={i} className="imp-item">
+               <Zap size={14} className="text-indigo"/>
+               <span>{imp}</span>
+            </div>
+          ))
+        ) : (
+          <div className="imp-item">
+            <span>No additional optimizations suggested.</span>
+          </div>
+        )}
+      </div>
+    </div>
+  );
+};
+
 const getBoilerplate = (lang, challenge) => {
   if (!challenge) return '';
   if (lang === 'python') return challenge.starter_code;
@@ -52,6 +164,7 @@ const CodingDojo = () => {
   const [submitting, setSubmitting] = useState(false);
   const [actionType, setActionType] = useState(null);
   const [result, setResult] = useState(null);
+  const [submissionError, setSubmissionError] = useState(null);
   const [activeTab, setActiveTab] = useState('description');
 
   const [searchQuery, setSearchQuery] = useState('');
@@ -74,7 +187,7 @@ const CodingDojo = () => {
   };
 
   useEffect(() => {
-    if (showLeaderboard && leaderboardData.length === 0) {
+    if (showLeaderboard) {
       fetchLeaderboard();
     }
   }, [showLeaderboard]);
@@ -108,11 +221,20 @@ const CodingDojo = () => {
     setCode(getBoilerplate(language, challenge));
     setView('solver');
     setResult(null);
+    setSubmissionError(null);
+    setActiveTab('description');
   };
 
   const handleExecute = async (action) => {
+    if (!code || !code.trim()) {
+      setSubmissionError('Please write some code before running an evaluation.');
+      setActiveTab('results');
+      return;
+    }
+
     setSubmitting(true);
     setActionType(action);
+    setSubmissionError(null);
     try {
       const res = await api.client.post("/api/coding/submit", {
         challenge_id: selectedChallenge.id,
@@ -120,10 +242,16 @@ const CodingDojo = () => {
         language: language,
         action: action
       });
-      setResult(res.data);
+      const normalized = normalizeCodingResult(res.data);
+      setResult(normalized);
       setActiveTab('results');
+      if (action === 'submit' && normalized?.success) {
+        fetchLeaderboard();
+      }
     } catch (err) {
-      alert("Evaluation failed. Is the server running?");
+      setSubmissionError(extractCodingError(err));
+      setResult(null);
+      setActiveTab('results');
     } finally {
       setSubmitting(false);
       setActionType(null);
@@ -325,7 +453,7 @@ const CodingDojo = () => {
             <button 
               className={activeTab === 'results' ? 'active' : ''} 
               onClick={() => setActiveTab('results')}
-              disabled={!result}
+              disabled={!result && !submissionError}
             >
               <CheckCircle size={14}/> RESULTS
             </button>
@@ -362,37 +490,8 @@ const CodingDojo = () => {
               </div>
             )}
 
-            {activeTab === 'results' && result && (
-              <div className="results-view fade-in">
-                <div className={`status-banner ${result.success ? 'success' : 'failure'}`}>
-                  {result.success ? <CheckCircle size={28}/> : <RotateCcw size={28}/>}
-                  <div>
-                    <h3>{result.success ? "Accepted" : "Revision Required"}</h3>
-                    <p>{result.success ? "All logic tests passed successfully." : "The code has logic flaws."}</p>
-                  </div>
-                </div>
-
-                <div className="metrics-grid">
-                   <div className="metric-card">
-                      <span className="m-label">LOGIC_SCORE</span>
-                      <span className="m-val">{result.clarity_score}/10</span>
-                   </div>
-                   <div className="metric-card">
-                      <span className="m-label">EFFICIENCY</span>
-                      <span className="m-val">{result.confidence_score}/10</span>
-                   </div>
-                </div>
-
-                <div className="improvements-list">
-                  <h4>SUGGESTED OPTIMIZATIONS</h4>
-                  {result.improvements?.map((imp, i) => (
-                    <div key={i} className="imp-item">
-                       <Zap size={14} className="text-indigo"/>
-                       <span>{imp}</span>
-                    </div>
-                  ))}
-                </div>
-              </div>
+            {activeTab === 'results' && (
+              <CodingResultsView result={result} submissionError={submissionError} />
             )}
 
             {activeTab === 'feedback' && result && (
@@ -436,7 +535,7 @@ const CodingDojo = () => {
                language={language}
                theme="vs-dark"
                value={code}
-               onChange={(val) => setCode(val)}
+               onChange={(val) => setCode(val ?? '')}
                options={{
                  fontSize: 14,
                  minimap: { enabled: false },

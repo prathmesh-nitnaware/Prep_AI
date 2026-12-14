@@ -1,36 +1,44 @@
+import logging
 import smtplib
-from email.mime.text import MIMEText
-from email.mime.multipart import MIMEMultipart
-from config import Config
 import threading
+from email.mime.multipart import MIMEMultipart
+from email.mime.text import MIMEText
+from config import Config
+
+logger = logging.getLogger(__name__)
+
 
 def send_email_async(app_config, to_email, subject, body):
-    """Sends an email asynchronously."""
+    """Sends an email asynchronously without logging sensitive tokens or email bodies."""
+    recipient_domain = to_email.split("@")[-1] if "@" in str(to_email) else "unknown"
     try:
-        # Check if email is configured
         if not app_config.MAIL_USERNAME or not app_config.MAIL_PASSWORD:
-            print(f"Email configuration missing. Would have sent email to {to_email} with subject: {subject}")
-            print(f"Body: {body}")
+            logger.warning(
+                "Email configuration missing; skipped outbound email delivery (recipient_domain=%s, subject=%s)",
+                recipient_domain,
+                subject,
+            )
             return False
 
         msg = MIMEMultipart()
-        msg['From'] = app_config.MAIL_USERNAME
-        msg['To'] = to_email
-        msg['Subject'] = subject
-        msg.attach(MIMEText(body, 'html'))
+        msg["From"] = app_config.MAIL_USERNAME
+        msg["To"] = to_email
+        msg["Subject"] = subject
+        msg.attach(MIMEText(body, "html"))
 
         server = smtplib.SMTP(app_config.MAIL_SERVER, app_config.MAIL_PORT)
         if app_config.MAIL_USE_TLS:
             server.starttls()
-            
+
         server.login(app_config.MAIL_USERNAME, app_config.MAIL_PASSWORD)
         server.send_message(msg)
         server.quit()
-        print(f"Email sent successfully to {to_email}")
+        logger.info("Email sent successfully (recipient_domain=%s, subject=%s)", recipient_domain, subject)
         return True
     except Exception as e:
-        print(f"Failed to send email to {to_email}: {e}")
+        logger.error("Failed to send email (recipient_domain=%s, error_type=%s)", recipient_domain, type(e).__name__)
         return False
+
 
 def send_verification_email(to_email, token):
     """
@@ -52,9 +60,10 @@ def send_verification_email(to_email, token):
         </body>
     </html>
     """
-    thread = threading.Thread(target=send_email_async, args=(Config, to_email, subject, body))
+    thread = threading.Thread(target=send_email_async, args=(Config, to_email, subject, body), daemon=True)
     thread.start()
     return True
+
 
 def send_password_reset_email(to_email, token):
     """Sends an email with a password reset link."""
@@ -71,7 +80,6 @@ def send_password_reset_email(to_email, token):
         </body>
     </html>
     """
-    
-    # Run in a separate thread so it doesn't block the request
-    thread = threading.Thread(target=send_email_async, args=(Config, to_email, subject, body))
+
+    thread = threading.Thread(target=send_email_async, args=(Config, to_email, subject, body), daemon=True)
     thread.start()

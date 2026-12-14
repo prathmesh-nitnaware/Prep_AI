@@ -25,6 +25,10 @@ class AIModelRouter:
                 "AI_MODEL_QUESTION_GENERATION",
                 os.getenv("GEMINI_QUESTION_MODEL", self.default_model),
             ),
+            "ADAPTIVE_QUESTION": os.getenv(
+                "AI_MODEL_ADAPTIVE_QUESTION",
+                os.getenv("GEMINI_QUESTION_MODEL", self.default_model),
+            ),
             "ANSWER_EVALUATION": os.getenv(
                 "AI_MODEL_ANSWER_EVALUATION",
                 os.getenv("GEMINI_EVALUATION_MODEL", self.default_model),
@@ -49,9 +53,9 @@ class AIModelRouter:
         """
         model = self._routes.get(request_type, self.default_model)
 
-        # Quality-aware policy hook: High-complexity tasks preserve top-tier models
-        if complexity and complexity.lower() in ("hard", "expert", "high") and "flash" in model:
-            # Can conditionally route to pro if configured
+        comp_norm = str(complexity).strip().lower() if complexity is not None else ""
+        is_high = comp_norm in ("hard", "expert", "high", "4", "5")
+        if is_high and "flash" in model:
             pro_override = os.getenv("AI_MODEL_HIGH_COMPLEXITY")
             if pro_override:
                 return pro_override

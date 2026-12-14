@@ -1,46 +1,86 @@
 import React, { useState, useEffect, useRef } from 'react';
-import { useLocation, useNavigate } from 'react-router-dom';
+import { useLocation, useNavigate, useSearchParams } from 'react-router-dom';
 import {
   ArrowRight,
   Video,
   VideoOff,
   Mic,
   MicOff,
-  CheckCircle2,
   ShieldCheck,
   Settings2,
-  AlertTriangle,
-  Loader2,
 } from 'lucide-react';
+import { api } from '../services/api';
 import './InterviewSession.css';
 
 const InterviewSession = () => {
   const location = useLocation();
   const navigate = useNavigate();
+  const [searchParams] = useSearchParams();
 
   const videoRef = useRef(null);
   const streamRef = useRef(null);
 
-  const questionData = location.state?.question || null;
-  const sessionConfig = location.state?.config || null;
-  const sessionId = location.state?.session_id || null;
+  const initialQuestion = location.state?.question || null;
+  const initialConfig = location.state?.config || null;
+  const resolvedSessionId =
+    location.state?.session_id ||
+    searchParams.get('sessionId') ||
+    sessionStorage.getItem('active_interview_session_id') ||
+    null;
+
+  const [sessionId] = useState(resolvedSessionId);
+  const [questionData, setQuestionData] = useState(initialQuestion);
+  const [sessionConfig, setSessionConfig] = useState(initialConfig);
 
   const [cameraStatus, setCameraStatus] = useState('checking');
   const [micStatus, setMicStatus] = useState('checking');
   const [speechRecStatus, setSpeechRecStatus] = useState('checking');
-  const [backendStatus, setBackendStatus] = useState('ready');
   const [isChecking, setIsChecking] = useState(true);
 
   const [cameraOn, setCameraOn] = useState(true);
   const [micOn, setMicOn] = useState(true);
 
+  // Explicit opt-in consent (unchecked by default) for optional .webm recording & upload
+  const [recordingConsent, setRecordingConsent] = useState(false);
+
   useEffect(() => {
-    if (!questionData || !sessionId) {
-      navigate('/interview');
+    if (!sessionId) {
+      navigate('/interview/setup', { replace: true });
       return;
     }
 
+    sessionStorage.setItem('active_interview_session_id', sessionId);
+
+    const recoverSessionIfNeeded = async () => {
+      if (questionData && sessionConfig) return true;
+      try {
+        const session = await api.getInterviewSession(sessionId);
+        if (session.status === 'completed') {
+          navigate(`/interview/report/${sessionId}`, { replace: true });
+          return false;
+        }
+        const questions = Array.isArray(session.questions) ? session.questions : [];
+        const answers = Array.isArray(session.answers) ? session.answers : [];
+        const nextIdx = Math.min(answers.length, Math.max(0, questions.length - 1));
+        setQuestionData(questions[nextIdx] || null);
+        setSessionConfig({
+          role: session.role || 'Software Engineer',
+          experience: session.experience || 'Mid-Level',
+          difficulty: session.difficulty || 'Medium',
+          intensity: session.strategy?.total_questions || questions.length || 5,
+        });
+        return true;
+      } catch (err) {
+        sessionStorage.removeItem('active_interview_session_id');
+        navigate('/interview/setup', { replace: true });
+        return false;
+      }
+    };
+
     const initDiagnostic = async () => {
+      const ok = await recoverSessionIfNeeded();
+      if (!ok) return;
+
       const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
       if (SpeechRecognition) {
         setSpeechRecStatus('ready');
@@ -79,7 +119,7 @@ const InterviewSession = () => {
       } finally {
         setTimeout(() => {
           setIsChecking(false);
-        }, 500);
+        }, 400);
       }
     };
 
@@ -90,7 +130,7 @@ const InterviewSession = () => {
         streamRef.current.getTracks().forEach((track) => track.stop());
       }
     };
-  }, [questionData, sessionId, navigate]);
+  }, [sessionId, navigate]);
 
   const toggleCamera = () => {
     if (streamRef.current) {
@@ -112,15 +152,27 @@ const InterviewSession = () => {
     }
   };
 
-  const startActualInterview = () => {
-    navigate('/interview/live', {
+  const startActualInterview = async () => {
+    const canRecord = (cameraStatus === 'ready' || micStatus === 'ready') && recordingConsent;
+    try {
+      await api.setRecordingConsent(sessionId, canRecord);
+    } catch (err) {
+      // Non-blocking: consent is also forwarded on upload-recording if consented
+    }
+
+    sessionStorage.setItem(`recording_consent_${sessionId}`, canRecord ? 'true' : 'false');
+
+    navigate(`/interview/live?sessionId=${encodeURIComponent(sessionId)}`, {
       state: {
         question: questionData,
         config: sessionConfig,
         session_id: sessionId,
+        recordingConsent: canRecord,
       },
     });
   };
+
+  const hardwareReadyForRecording = cameraStatus === 'ready' || micStatus === 'ready';
 
   return (
     <div className="diagnostic-lobby-page">
@@ -220,6 +272,34 @@ const InterviewSession = () => {
             </div>
           </div>
 
+          {/* Explicit Opt-In Recording Consent */}
+          <label
+            style={{
+              display: 'flex',
+              alignItems: 'flex-start',
+              gap: '0.6rem',
+              padding: '0.75rem',
+              borderRadius: '8px',
+              background: 'rgba(124, 92, 252, 0.08)',
+              border: '1px solid rgba(124, 92, 252, 0.25)',
+              fontSize: '0.78rem',
+              color: '#d1d1e0',
+              cursor: hardwareReadyForRecording ? 'pointer' : 'not-allowed',
+              opacity: hardwareReadyForRecording ? 1 : 0.6,
+            }}
+          >
+            <input
+              type="checkbox"
+              checked={recordingConsent}
+              disabled={!hardwareReadyForRecording}
+              onChange={(e) => setRecordingConsent(e.target.checked)}
+              style={{ marginTop: '2px' }}
+            />
+            <span>
+              <strong>Optional Session Recording Consent:</strong> Record my interview video/audio (.webm) and upload it privately to my PrepAI account for self-review (retained up to 30 days or until deleted). Leave unchecked for local-only delivery metrics with zero media upload.
+            </span>
+          </label>
+
           <p className="hardware-reassurance-note">
             Note: If camera or microphone permissions are not granted, you can answer questions directly via the typed response box without score penalties.
           </p>
@@ -228,7 +308,7 @@ const InterviewSession = () => {
             type="button"
             className="btn-launch-interview"
             onClick={startActualInterview}
-            disabled={isChecking}
+            disabled={isChecking || !questionData}
           >
             <span>Enter Live Interview Studio</span>
             <ArrowRight size={15} />

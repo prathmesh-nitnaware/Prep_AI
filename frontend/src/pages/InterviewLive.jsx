@@ -1,20 +1,14 @@
 import React, { useState, useEffect, useRef } from 'react';
-import { useLocation, useNavigate } from 'react-router-dom';
+import { useLocation, useNavigate, useSearchParams } from 'react-router-dom';
 import { api } from '../services/api';
 import {
   Mic,
   MicOff,
-  ChevronRight,
   Loader2,
-  Activity,
-  Video,
-  VideoOff,
   Volume2,
-  CheckCircle2,
   Clock,
   Send,
-  Layers,
-  Sparkles,
+  AlertCircle,
 } from 'lucide-react';
 import { defaultVoiceEngine } from '../utils/voiceAnalytics';
 import { defaultCameraEngine } from '../utils/cameraAnalytics';
@@ -31,15 +25,31 @@ const STAGES = [
 const InterviewLive = () => {
   const location = useLocation();
   const navigate = useNavigate();
-  const sessionId = location.state?.session_id;
-  const config = location.state?.config || { role: 'Software Engineer', intensity: 5 };
-  const MAX_QUESTIONS = parseInt(config.intensity) || 5;
+  const [searchParams] = useSearchParams();
+
+  const sessionId =
+    location.state?.session_id ||
+    searchParams.get('sessionId') ||
+    sessionStorage.getItem('active_interview_session_id') ||
+    null;
+
+  const [config, setConfig] = useState(
+    location.state?.config || { role: 'Software Engineer', intensity: 5 }
+  );
+  const [maxQuestions, setMaxQuestions] = useState(
+    parseInt(location.state?.config?.intensity, 10) || 5
+  );
+
+  const initialConsent =
+    location.state?.recordingConsent === true ||
+    sessionStorage.getItem(`recording_consent_${sessionId}`) === 'true';
+  const [recordingConsent, setRecordingConsent] = useState(initialConsent);
 
   const initialQuestion = location.state?.question || {
     id: 1,
     title: 'Question 1',
-    description: 'Preparing your first interview question...',
-    question: 'Preparing your first interview question...',
+    description: 'Loading your interview session...',
+    question: 'Loading your interview session...',
   };
 
   const [question, setQuestion] = useState(initialQuestion);
@@ -49,11 +59,12 @@ const InterviewLive = () => {
   const [isListening, setIsListening] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [loadingNext, setLoadingNext] = useState(false);
+  const [recovering, setRecovering] = useState(true);
+  const [submitError, setSubmitError] = useState(null);
   const [isAiSpeaking, setIsAiSpeaking] = useState(false);
 
   // Behavioral Telemetry
-  const [cameraActive, setCameraActive] = useState(true);
-  const [faceDetected, setFaceDetected] = useState(true);
+  const [cameraActive, setCameraActive] = useState(false);
   const [liveWpm, setLiveWpm] = useState(0);
   const [liveFillers, setLiveFillers] = useState(0);
   const [elapsedSeconds, setElapsedSeconds] = useState(0);
@@ -63,7 +74,9 @@ const InterviewLive = () => {
   const streamRef = useRef(null);
   const mediaRecorderRef = useRef(null);
   const recordedChunksRef = useRef([]);
-  const pendingEvaluationsRef = useRef([]);
+  const isSubmittingRef = useRef(false);
+  const submittedQidsRef = useRef(new Set());
+  const usedVoiceForQuestionRef = useRef(false);
 
   // Timer interval while answering
   useEffect(() => {
@@ -75,21 +88,115 @@ const InterviewLive = () => {
 
   useEffect(() => {
     if (!sessionId) {
-      navigate('/interview');
+      navigate('/interview/setup', { replace: true });
       return;
     }
-    setupSpeechRecognition();
-    initHardwareAndAnalytics();
 
-    const qText = question.question || question.description || question.title;
-    if (qText) speakText(qText);
+    sessionStorage.setItem('active_interview_session_id', sessionId);
+    setupSpeechRecognition();
+
+    const bootstrapSession = async () => {
+      let activeConsent = initialConsent;
+      try {
+        const session = await api.getInterviewSession(sessionId);
+        if (session.status === 'completed') {
+          sessionStorage.removeItem('active_interview_session_id');
+          navigate(`/interview/report/${sessionId}`, { replace: true });
+          return;
+        }
+
+        const questions = Array.isArray(session.questions) ? session.questions : [];
+        const answers = Array.isArray(session.answers) ? session.answers : [];
+        const state = session.interview_state || {};
+        const totalTarget =
+          parseInt(session.strategy?.total_questions || state.total_questions || questions.length, 10) || 5;
+
+        setConfig({
+          role: session.role || 'Software Engineer',
+          experience: session.experience || 'Mid-Level',
+          difficulty: session.difficulty || 'Medium',
+          intensity: totalTarget,
+        });
+        setMaxQuestions(totalTarget);
+
+        if (typeof state.recording_consent === 'boolean') {
+          activeConsent = state.recording_consent;
+          setRecordingConsent(activeConsent);
+        }
+
+        const restoredHistory = answers.map((ans, idx) => ({
+          question_index: idx + 1,
+          question: ans.question_text || ans.question || '',
+          question_text: ans.question_text || ans.question || '',
+          answer: ans.answer || '',
+          skipped: Boolean(ans.skipped || ans.feedback?.skipped),
+          feedback: ans.feedback || {},
+          signals: ans.signals || {},
+        }));
+        setSessionHistory(restoredHistory);
+        answers.forEach((a) => {
+          if (a.question_id !== undefined && a.question_id !== null) {
+            submittedQidsRef.current.add(String(a.question_id));
+          }
+        });
+
+        const answeredCount = answers.length;
+        if (answeredCount >= totalTarget) {
+          try {
+            await api.completeInterview(sessionId);
+          } catch (completeErr) {
+            // Report screen can retry completion if AI is temporarily unavailable
+          }
+          sessionStorage.removeItem('active_interview_session_id');
+          navigate(`/interview/report/${sessionId}`, { replace: true });
+          return;
+        }
+
+        let currentQ = questions[answeredCount];
+        if (!currentQ) {
+          const nextRes = await api.getNextQuestion({
+            session_id: sessionId,
+            current_index: Math.max(0, answeredCount - 1),
+          });
+          if (nextRes?.done) {
+            await api.completeInterview(sessionId);
+            sessionStorage.removeItem('active_interview_session_id');
+            navigate(`/interview/report/${sessionId}`, { replace: true });
+            return;
+          }
+          currentQ = nextRes?.question;
+        }
+
+        if (currentQ) {
+          setQuestion(currentQ);
+          setQuestionIndex(answeredCount + 1);
+          const qText = currentQ.question || currentQ.description || currentQ.title;
+          if (qText) speakText(qText);
+        }
+      } catch (err) {
+        if (!location.state?.question) {
+          sessionStorage.removeItem('active_interview_session_id');
+          navigate('/interview/setup', { replace: true });
+          return;
+        }
+        const qText = initialQuestion.question || initialQuestion.description || initialQuestion.title;
+        if (qText) speakText(qText);
+      } finally {
+        setRecovering(false);
+        await initHardwareAndAnalytics(activeConsent);
+      }
+    };
+
+    bootstrapSession();
 
     return () => {
       window.speechSynthesis.cancel();
       defaultVoiceEngine.cleanup();
       defaultCameraEngine.stopSession();
       if (mediaRecorderRef.current && mediaRecorderRef.current.state !== 'inactive') {
-        try { mediaRecorderRef.current.stop(); } catch(e){}
+        try {
+          mediaRecorderRef.current.stop();
+        } catch (e) {}
       }
       if (streamRef.current) {
         streamRef.current.getTracks().forEach((t) => t.stop());
@@ -97,19 +204,55 @@ const InterviewLive = () => {
     };
   }, []);
 
-  const initHardwareAndAnalytics = async () => {
-    try {
-      const stream = await navigator.mediaDevices.getUserMedia({
-        video: true,
-        audio: true,
-      });
-      streamRef.current = stream;
-      if (videoRef.current) {
-        videoRef.current.srcObject = stream;
-      }
-      setCameraActive(true);
+  const initHardwareAndAnalytics = async (allowRecording) => {
+    let stream = null;
+    let hasVideo = false;
+    let hasAudio = false;
 
-      // Start video/audio recording
+    try {
+      stream = await navigator.mediaDevices.getUserMedia({ video: true, audio: true });
+      hasVideo = stream.getVideoTracks().length > 0;
+      hasAudio = stream.getAudioTracks().length > 0;
+    } catch (err) {
+      try {
+        stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+        hasAudio = stream.getAudioTracks().length > 0;
+      } catch (audioErr) {
+        stream = null;
+      }
+    }
+
+    if (!stream) {
+      setCameraActive(false);
+      defaultCameraEngine.setPermissionDenied();
+      defaultVoiceEngine.setPermissionDenied();
+      return;
+    }
+
+    streamRef.current = stream;
+
+    if (hasVideo && videoRef.current) {
+      videoRef.current.srcObject = stream;
+      setCameraActive(true);
+      const loaded = await defaultCameraEngine.loadModels('/models');
+      if (loaded && videoRef.current) {
+        defaultCameraEngine.startSession(videoRef.current);
+      } else {
+        defaultCameraEngine.cameraAvailability = 'unavailable';
+      }
+    } else {
+      setCameraActive(false);
+      defaultCameraEngine.setPermissionDenied();
+    }
+
+    if (hasAudio) {
+      await defaultVoiceEngine.initializeAudioMonitoring(stream);
+    } else {
+      defaultVoiceEngine.setPermissionDenied();
+    }
+
+    // Start MediaRecorder ONLY when user explicitly consented
+    if (allowRecording && (hasVideo || hasAudio)) {
       try {
         const mimeType = MediaRecorder.isTypeSupported('video/webm;codecs=vp9')
           ? 'video/webm;codecs=vp9'
@@ -126,18 +269,12 @@ const InterviewLive = () => {
       } catch (recErr) {
         console.warn('MediaRecorder initialization warning:', recErr);
       }
-
-      await defaultVoiceEngine.initializeAudioMonitoring(stream);
-      await defaultCameraEngine.loadModels('/models');
-      if (videoRef.current) {
-        defaultCameraEngine.startSession(videoRef.current);
-      }
-    } catch (e) {
-      setCameraActive(false);
     }
   };
 
-  const finishAndProcessRecording = async () => {
+  const finishAndUploadConsentedRecording = async () => {
+    if (!recordingConsent) return null;
+
     return new Promise((resolve) => {
       const recorder = mediaRecorderRef.current;
       if (!recorder || recorder.state === 'inactive') {
@@ -147,28 +284,17 @@ const InterviewLive = () => {
 
       recorder.onstop = async () => {
         try {
+          if (!recordedChunksRef.current.length) {
+            resolve(null);
+            return;
+          }
           const blob = new Blob(recordedChunksRef.current, { type: 'video/webm' });
-
-          // 1. AUTO DOWNLOAD TO CANDIDATE'S PC
-          const url = URL.createObjectURL(blob);
-          const a = document.createElement('a');
-          a.style.display = 'none';
-          a.href = url;
-          a.download = `PrepAI_Interview_${sessionId || 'Session'}.webm`;
-          document.body.appendChild(a);
-          a.click();
-          setTimeout(() => {
-            document.body.removeChild(a);
-            URL.revokeObjectURL(url);
-          }, 1000);
-
-          // 2. UPLOAD TO BACKEND DATABASE / STORAGE
-          if (sessionId) {
-            await api.uploadInterviewRecording(sessionId, blob);
+          if (sessionId && blob.size > 0) {
+            await api.uploadInterviewRecording(sessionId, blob, true);
           }
           resolve(blob);
         } catch (err) {
-          console.error('Error saving/downloading recording:', err);
+          console.error('Error uploading consented recording:', err);
           resolve(null);
         }
       };
@@ -183,12 +309,12 @@ const InterviewLive = () => {
 
   useEffect(() => {
     const hudInterval = setInterval(() => {
-      setFaceDetected(defaultCameraEngine.currentFacePresent);
-
-      if (isListening && userAnswer.trim().length > 0) {
-        const metrics = defaultVoiceEngine.computeMetrics(userAnswer);
-        setLiveWpm(metrics.wpm);
-        setLiveFillers(metrics.filler_word_count);
+      if (isListening && userAnswer.trim().length > 0 && defaultVoiceEngine.voiceAvailability === 'available') {
+        const metrics = defaultVoiceEngine.computeMetrics(userAnswer, null, true);
+        if (metrics.voice_available) {
+          setLiveWpm(metrics.wpm);
+          setLiveFillers(metrics.filler_word_count);
+        }
       }
     }, 500);
 
@@ -205,12 +331,14 @@ const InterviewLive = () => {
       const transcript = Array.from(event.results)
         .map((result) => result[0].transcript)
         .join('');
+      usedVoiceForQuestionRef.current = true;
       setUserAnswer(transcript);
     };
     recognitionRef.current = recognition;
   };
 
   const speakText = (text) => {
+    if (!window.speechSynthesis) return;
     window.speechSynthesis.cancel();
     const utterance = new SpeechSynthesisUtterance(text);
     utterance.rate = 1.0;
@@ -226,11 +354,18 @@ const InterviewLive = () => {
   const toggleListening = () => {
     if (isListening) {
       recognitionRef.current?.stop();
+      defaultVoiceEngine.stopSession();
       setIsListening(false);
     } else {
-      window.speechSynthesis.cancel();
+      window.speechSynthesis?.cancel();
       setIsAiSpeaking(false);
       try {
+        if (!defaultVoiceEngine.startTime) {
+          defaultVoiceEngine.startSession();
+        } else {
+          defaultVoiceEngine.isListening = true;
+        }
+        usedVoiceForQuestionRef.current = true;
         recognitionRef.current?.start();
         setIsListening(true);
       } catch (err) {
@@ -239,146 +374,172 @@ const InterviewLive = () => {
     }
   };
 
-  const handleSubmitAnswer = async () => {
-    if (isListening) toggleListening();
+  const submitCurrentAnswer = async ({ skipped = false } = {}) => {
+    if (isSubmittingRef.current) return;
 
-    const finalAnswer = userAnswer.trim() || 'No answer provided.';
-    setSubmitting(true);
-    setLoadingNext(true);
-
-    let voiceMetrics = {};
-    let cameraMetrics = {};
-    try {
-      if (typeof defaultVoiceEngine?.computeMetrics === 'function') {
-        voiceMetrics = defaultVoiceEngine.computeMetrics(finalAnswer);
-      }
-    } catch (e) {
-      console.warn('Voice metrics computation error:', e);
+    if (isListening) {
+      recognitionRef.current?.stop();
+      defaultVoiceEngine.stopSession();
+      setIsListening(false);
+    } else {
+      defaultVoiceEngine.stopSession();
     }
-    try {
-      if (typeof defaultCameraEngine?.computeMetrics === 'function') {
-        cameraMetrics = defaultCameraEngine.computeMetrics();
-      } else if (typeof defaultCameraEngine?.getSummary === 'function') {
-        cameraMetrics = defaultCameraEngine.getSummary();
-      }
-    } catch (e) {
-      console.warn('Camera metrics computation error:', e);
+
+    const trimmedAnswer = userAnswer.trim();
+    if (!skipped && !trimmedAnswer) {
+      setSubmitError('Please enter or record an answer before submitting, or choose Skip.');
+      return;
     }
 
     const currentQIndex = questionIndex;
+    const qId = question.id ?? currentQIndex;
+    const qIdStr = String(qId);
+
+    isSubmittingRef.current = true;
+    setSubmitting(true);
+    setSubmitError(null);
+
+    let voiceMetrics = {};
+    let cameraMetrics = {};
+
+    if (!skipped) {
+      try {
+        voiceMetrics = defaultVoiceEngine.computeMetrics(
+          trimmedAnswer,
+          null,
+          usedVoiceForQuestionRef.current
+        );
+      } catch (e) {
+        voiceMetrics = { voice_available: false };
+      }
+
+      try {
+        cameraMetrics = defaultCameraEngine.computeMetrics();
+      } catch (e) {
+        cameraMetrics = { camera_available: false };
+      }
+    }
+
     const currentQText = question.question || question.description || question.title;
-    const questionObj = typeof question === 'object' && question !== null 
-      ? { ...question, id: question.id || currentQIndex, question: currentQText }
-      : { id: currentQIndex, question: currentQText, title: currentQText };
+    const questionObj =
+      typeof question === 'object' && question !== null
+        ? { ...question, id: qId, question: currentQText }
+        : { id: qId, question: currentQText, title: currentQText };
 
     const payload = {
       session_id: sessionId,
-      question_id: question.id || currentQIndex,
+      question_id: qId,
       question: questionObj,
-      answer: finalAnswer,
-      voice_metrics: voiceMetrics,
-      camera_metrics: cameraMetrics,
+      skipped,
+      answer: skipped ? '' : trimmedAnswer,
+      signals: skipped ? {} : { voice: voiceMetrics, camera: cameraMetrics },
       context: {
         role: config.role,
         question_index: currentQIndex,
       },
     };
 
-    // Dispatch AI evaluation asynchronously in background (parallel non-blocking execution)
-    const evalPromise = api.submitAnswer(payload)
-      .then((evalResponse) => {
-        const feedback = evalResponse?.feedback || evalResponse || {};
-        setSessionHistory((prevHistory) =>
-          prevHistory.map((item) =>
-            item.question_index === currentQIndex ? { ...item, feedback } : item
-          )
-        );
-        return { question_index: currentQIndex, feedback };
-      })
-      .catch((err) => {
-        console.warn(`Background evaluation warning for Q${currentQIndex}:`, err);
-        return { question_index: currentQIndex, feedback: {} };
-      });
+    try {
+      // Strictly await evaluation persistence BEFORE requesting next question or completing
+      let feedback = {};
+      if (!submittedQidsRef.current.has(qIdStr)) {
+        const evalResponse = await api.submitAnswer(payload);
+        feedback = evalResponse?.feedback || {};
+        submittedQidsRef.current.add(qIdStr);
+      }
 
-    pendingEvaluationsRef.current.push(evalPromise);
+      const historyItem = {
+        question_index: currentQIndex,
+        question: currentQText,
+        question_text: currentQText,
+        answer: skipped ? '' : trimmedAnswer,
+        skipped,
+        feedback,
+        signals: payload.signals,
+      };
 
-    const historyItem = {
-      question_index: currentQIndex,
-      question: currentQText,
-      answer: finalAnswer,
-      feedback: {},
-      voice_metrics: voiceMetrics,
-      camera_metrics: cameraMetrics,
-    };
+      const updatedHistory = [...sessionHistory, historyItem];
+      setSessionHistory(updatedHistory);
 
-    const updatedHistory = [...sessionHistory, historyItem];
-    setSessionHistory(updatedHistory);
-
-    if (currentQIndex >= MAX_QUESTIONS) {
-      // Last question reached: wait for all background evaluations to settle, then navigate to report
-      try {
-        if (pendingEvaluationsRef.current.length > 0) {
-          await Promise.allSettled(pendingEvaluationsRef.current);
+      if (currentQIndex >= maxQuestions) {
+        setLoadingNext(true);
+        await finishAndUploadConsentedRecording();
+        try {
+          await api.completeInterview(sessionId);
+        } catch (completeErr) {
+          // Even if AI report synthesis temporarily fails, answers are persisted and Report screen offers retry
+          console.warn('Final report synthesis deferred to report page:', completeErr);
         }
-        await finishAndProcessRecording();
-      } catch (err) {
-        console.error('Finalization error:', err);
-      } finally {
-        setSubmitting(false);
-        setLoadingNext(false);
-        navigate('/interview/report', {
+        sessionStorage.removeItem('active_interview_session_id');
+        navigate(`/interview/report/${encodeURIComponent(sessionId)}`, {
           state: {
             history: updatedHistory,
-            config: config,
+            config,
             session_id: sessionId,
           },
         });
+        return;
       }
-      return;
-    }
 
-    // Immediately advance to next question asynchronously
-    try {
+      setLoadingNext(true);
       const nextResult = await api.getNextQuestion({
         session_id: sessionId,
         current_index: currentQIndex - 1,
         current_question_index: currentQIndex - 1,
-        previous_answer: finalAnswer,
       });
 
       const nextQ = nextResult?.question || nextResult?.data?.question;
-      if (nextQ) {
+      if (nextQ && !nextResult?.done) {
         setQuestion(nextQ);
         setQuestionIndex((prev) => prev + 1);
         setUserAnswer('');
         setElapsedSeconds(0);
+        setLiveWpm(0);
+        setLiveFillers(0);
+        usedVoiceForQuestionRef.current = false;
+        defaultVoiceEngine.startTime = null;
+        defaultVoiceEngine.pauses = [];
+        defaultVoiceEngine.totalSilenceDurationMs = 0;
+        defaultCameraEngine.resetQuestionMetrics();
+
         const qText = nextQ.question || nextQ.description || nextQ.title;
         if (qText) speakText(qText);
       } else {
-        if (pendingEvaluationsRef.current.length > 0) {
-          await Promise.allSettled(pendingEvaluationsRef.current);
+        await finishAndUploadConsentedRecording();
+        try {
+          await api.completeInterview(sessionId);
+        } catch (completeErr) {
+          console.warn('Final report synthesis deferred to report page:', completeErr);
         }
-        await finishAndProcessRecording();
-        navigate('/interview/report', {
+        sessionStorage.removeItem('active_interview_session_id');
+        navigate(`/interview/report/${encodeURIComponent(sessionId)}`, {
           state: {
             history: updatedHistory,
-            config: config,
+            config,
             session_id: sessionId,
           },
         });
       }
     } catch (err) {
-      console.error('Next question error:', err);
+      console.error('Submit/Next error:', err);
+      setSubmitError(
+        err?.error ||
+          err?.message ||
+          'Could not submit response. Your answer is preserved — please retry.'
+      );
     } finally {
+      isSubmittingRef.current = false;
       setSubmitting(false);
       setLoadingNext(false);
     }
   };
 
+  const handleSubmitAnswer = () => submitCurrentAnswer({ skipped: false });
+
   const handleSkip = () => {
+    if (isSubmittingRef.current) return;
     if (window.confirm('Skip this question and proceed to the next stage?')) {
-      setUserAnswer('Skipped');
-      setTimeout(() => handleSubmitAnswer(), 50);
+      submitCurrentAnswer({ skipped: true });
     }
   };
 
@@ -390,6 +551,17 @@ const InterviewLive = () => {
 
   const currentStageName = STAGES[Math.min(questionIndex - 1, STAGES.length - 1)].name;
 
+  if (recovering) {
+    return (
+      <div className="interview-studio-page" style={{ display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
+        <div style={{ display: 'flex', alignItems: 'center', gap: '0.75rem', color: '#ffffff' }}>
+          <Loader2 size={20} className="spin" />
+          <span>Restoring interview session...</span>
+        </div>
+      </div>
+    );
+  }
+
   return (
     <div className="interview-studio-page">
       <div className="studio-container">
@@ -399,7 +571,7 @@ const InterviewLive = () => {
             <span className="studio-brand-tag">PREP AI</span>
             <span className="studio-role-title">{config.role}</span>
             <span className="studio-stage-pill">
-              Stage {questionIndex} / {MAX_QUESTIONS}: {currentStageName}
+              Stage {questionIndex} / {maxQuestions}: {currentStageName}
             </span>
           </div>
 
@@ -447,11 +619,34 @@ const InterviewLive = () => {
                 )}
               </div>
 
+              {submitError && (
+                <div
+                  style={{
+                    display: 'flex',
+                    alignItems: 'center',
+                    gap: '0.5rem',
+                    padding: '0.65rem 0.85rem',
+                    borderRadius: '8px',
+                    background: 'rgba(239, 68, 68, 0.12)',
+                    border: '1px solid rgba(239, 68, 68, 0.4)',
+                    color: '#fca5a5',
+                    fontSize: '0.82rem',
+                    marginBottom: '0.5rem',
+                  }}
+                >
+                  <AlertCircle size={15} style={{ flexShrink: 0 }} />
+                  <span>{submitError}</span>
+                </div>
+              )}
+
               <textarea
                 className="candidate-answer-textarea"
                 placeholder="Speak clearly or type your structured response here..."
                 value={userAnswer}
-                onChange={(e) => setUserAnswer(e.target.value)}
+                onChange={(e) => {
+                  setUserAnswer(e.target.value);
+                  if (submitError) setSubmitError(null);
+                }}
                 disabled={submitting || loadingNext}
               />
 
@@ -463,7 +658,7 @@ const InterviewLive = () => {
                   disabled={submitting || loadingNext}
                 >
                   {isListening ? <MicOff size={15} /> : <Mic size={15} />}
-                  <span>{isListening ? 'Stop Recording' : 'Voice Input'}</span>
+                  <span>{isListening ? 'Stop Voice Input' : 'Voice Input'}</span>
                 </button>
 
                 <div className="submission-actions-group">
@@ -509,7 +704,11 @@ const InterviewLive = () => {
               <div className="camera-header-status">
                 <span>SIGNAL FEED</span>
                 <span style={{ color: cameraActive ? '#34d399' : '#8c8ca0' }}>
-                  {cameraActive ? '● Camera Active' : '○ Offline'}
+                  {cameraActive
+                    ? recordingConsent
+                      ? '● Camera + Recording'
+                      : '● Camera Active (Local)'
+                    : '○ Offline'}
                 </span>
               </div>
               <div className="camera-feed-container">

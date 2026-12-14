@@ -8,7 +8,7 @@
  * 2. ZERO psychological or emotional inferences (no claims of nervousness, lying, confidence, or deception).
  * 3. Temporal smoothing and hysteresis to prevent single-frame spikes from skewing metrics.
  * 4. Hardware resilience: Missing/denied camera produces 'unavailable' status without penalizing candidate scoring.
- * 5. All video processing remains strictly client-side in the browser. Zero video frames are uploaded or persisted.
+ * 5. All face-detection telemetry remains strictly client-side in the browser; optional WebM video recording occurs only with explicit user consent.
  */
 
 import * as faceapi from '@vladmandic/face-api';
@@ -78,7 +78,7 @@ export class CameraAnalyticsEngine {
 
   startSession(videoElement) {
     this.resetSession();
-    if (!videoElement) {
+    if (!videoElement || !this.modelsLoaded) {
       this.cameraAvailability = "unavailable";
       return;
     }
@@ -89,6 +89,18 @@ export class CameraAnalyticsEngine {
       if (!this.isAnalyzing || !videoElement || videoElement.readyState < 2) return;
       await this._processFrame(videoElement);
     }, CAMERA_CONFIG.sampleIntervalMs);
+  }
+
+  resetQuestionMetrics() {
+    this.totalFrames = 0;
+    this.facePresentFrames = 0;
+    this.properFramingFrames = 0;
+    this.lookingAwayFrames = 0;
+    this.excessiveMovementFrames = 0;
+    this.multipleFaceFrames = 0;
+    this.lastFaceCenter = null;
+    this.movementDeltas = [];
+    this.consecutiveLookingAwayCount = 0;
   }
 
   stopSession() {

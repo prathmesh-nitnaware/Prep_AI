@@ -5,17 +5,47 @@ Strict schemas and validation routines for structured AI outputs in PrepAI.
 Enforces question-type-aware qualitative validation, STAR analysis,
 technical depth levels, and deterministic scoring normalization.
 """
-from typing import Any, Dict, List
+import math
+from typing import Any, Dict, List, Optional
 from .exceptions import AIValidationError
 
 
+def _parse_strict_score(val: Any, min_val: int = 0, max_val: int = 100) -> Optional[int]:
+    """Parses a finite numeric score while explicitly rejecting booleans and non-numeric values."""
+    if isinstance(val, bool) or val is None:
+        return None
+    if isinstance(val, (int, float)):
+        if not math.isfinite(val):
+            return None
+        return max(min_val, min(max_val, int(round(val))))
+    if isinstance(val, str):
+        cleaned = val.strip()
+        if not cleaned:
+            return None
+        try:
+            parsed = float(cleaned)
+        except ValueError:
+            return None
+        if not math.isfinite(parsed):
+            return None
+        return max(min_val, min(max_val, int(round(parsed))))
+    return None
+
+
 def clamp_score(val: Any, min_val: int = 0, max_val: int = 10, default: int = 7) -> int:
-    """Safely coerces any value to an integer within [min_val, max_val]."""
+    """Safely coerces a finite non-boolean numeric value into [min_val, max_val]."""
+    if isinstance(val, bool) or val is None:
+        return default
     try:
         if isinstance(val, (int, float)):
+            if not math.isfinite(val):
+                return default
             n = int(round(val))
-        elif isinstance(val, str) and val.strip().replace(".", "", 1).isdigit():
-            n = int(round(float(val.strip())))
+        elif isinstance(val, str) and val.strip():
+            parsed = float(val.strip())
+            if not math.isfinite(parsed):
+                return default
+            n = int(round(parsed))
         else:
             return default
         return max(min_val, min(max_val, n))
@@ -99,19 +129,39 @@ def validate_questions_output(data: Any, expected_count: int = 5) -> List[Dict[s
 def validate_answer_evaluation(data: Any) -> Dict[str, Any]:
     """
     Validates single answer qualitative evaluation output.
+    Rejects malformed outputs lacking core qualitative rubric fields instead of fabricating defaults.
     Computes deterministic question-type-adapted content score from qualitative dimensions.
     """
     if not isinstance(data, dict):
         raise AIValidationError("Answer evaluation output must be a JSON object.")
 
+    required_any = ("technical_accuracy", "correctness", "relevance", "reasoning", "clarity", "clarity_score")
+    if not any(data.get(k) is not None for k in required_any):
+        raise AIValidationError("Answer evaluation missing core qualitative scoring dimensions.")
+
+    if not data.get("feedback") and not data.get("evidence_summary"):
+        raise AIValidationError("Answer evaluation missing feedback text.")
+
     # 1. Qualitative Evaluation Dimensions (0-10)
-    relevance = clamp_score(data.get("relevance"), 0, 10, default=7)
-    technical_accuracy = clamp_score(data.get("technical_accuracy") or data.get("correctness"), 0, 10, default=7)
-    depth = clamp_score(data.get("depth") or data.get("technical_depth"), 0, 10, default=7)
-    completeness = clamp_score(data.get("completeness"), 0, 10, default=7)
-    reasoning = clamp_score(data.get("reasoning") or data.get("clarity_score"), 0, 10, default=7)
-    clarity = clamp_score(data.get("clarity") or data.get("clarity_score"), 0, 10, default=7)
-    evidence = clamp_score(data.get("evidence"), 0, 10, default=7)
+    relevance = clamp_score(data.get("relevance"), 0, 10, default=5)
+    technical_accuracy = clamp_score(
+        data.get("technical_accuracy") if data.get("technical_accuracy") is not None else data.get("correctness"),
+        0, 10, default=relevance
+    )
+    depth = clamp_score(
+        data.get("depth") if data.get("depth") is not None else data.get("technical_depth"),
+        0, 10, default=technical_accuracy
+    )
+    completeness = clamp_score(data.get("completeness"), 0, 10, default=depth)
+    reasoning = clamp_score(
+        data.get("reasoning") if data.get("reasoning") is not None else data.get("clarity_score"),
+        0, 10, default=technical_accuracy
+    )
+    clarity = clamp_score(
+        data.get("clarity") if data.get("clarity") is not None else data.get("clarity_score"),
+        0, 10, default=reasoning
+    )
+    evidence = clamp_score(data.get("evidence"), 0, 10, default=depth)
 
     # 2. Technical Depth Level (1 to 5)
     depth_level_raw = data.get("technical_depth_level") or data.get("depth_level")
@@ -171,11 +221,13 @@ def validate_answer_evaluation(data: Any) -> Dict[str, Any]:
     final_score_10 = max(1.0, min(10.0, weighted_points - error_penalty))
     final_score_100 = int(round(final_score_10 * 10))
 
-    feedback = str(data.get("feedback") or "Response evaluated successfully.").strip()
-    strengths = ensure_list_of_strings(data.get("strengths"), default=["Clear conceptual articulation"])
+    feedback = str(data.get("feedback") or data.get("evidence_summary") or "").strip()
+    if not feedback:
+        raise AIValidationError("Answer evaluation feedback cannot be empty.")
+    strengths = ensure_list_of_strings(data.get("strengths"), default=[])
     improvements = ensure_list_of_strings(
         data.get("improvements") or data.get("weaknesses") or data.get("improvement"),
-        default=["Add concrete implementation examples and quantifiable results"]
+        default=[]
     )
 
     # 6. Action Recommendation & Validated Skills
@@ -272,15 +324,18 @@ def validate_final_report(data: Any) -> Dict[str, Any]:
     if not isinstance(data, dict):
         raise AIValidationError("Final report output must be a JSON object.")
 
-    summary = str(data.get("summary") or data.get("overview") or "Candidate completed the interview session.").strip()
-    key_strengths = ensure_list_of_strings(data.get("key_strengths") or data.get("strengths"), default=["Demonstrated solid problem-solving foundation"])
-    growth_areas = ensure_list_of_strings(data.get("growth_areas") or data.get("improvements") or data.get("weaknesses"), default=["Deepen architectural tradeoff justifications"])
-    validated_skills = ensure_list_of_strings(data.get("validated_skills") or data.get("skills_validated"), default=["Core Engineering Fundamentals"])
-    skills_requiring_validation = ensure_list_of_strings(data.get("skills_requiring_validation") or data.get("skills_to_improve"), default=["Distributed systems edge cases"])
-    technical_topics = ensure_list_of_strings(data.get("technical_topics_to_revise") or data.get("topics_to_review"), default=["Core system architecture"])
-    comm_recommendations = ensure_list_of_strings(data.get("communication_recommendations") or data.get("recommendations"), default=["Structure answers with clear problem-solution-impact flow"])
-    readiness = str(data.get("interview_readiness_level") or "Ready for technical interview rounds").strip()
-    hiring_recommendation = str(data.get("hiring_recommendation") or data.get("verdict") or "Recommended for further technical rounds").strip()
+    summary = str(data.get("summary") or data.get("overview") or "").strip()
+    if not summary:
+        raise AIValidationError("Final report missing executive summary.")
+
+    key_strengths = ensure_list_of_strings(data.get("key_strengths") or data.get("strengths"), default=[])
+    growth_areas = ensure_list_of_strings(data.get("growth_areas") or data.get("improvements") or data.get("weaknesses"), default=[])
+    validated_skills = ensure_list_of_strings(data.get("validated_skills") or data.get("skills_validated"), default=[])
+    skills_requiring_validation = ensure_list_of_strings(data.get("skills_requiring_validation") or data.get("skills_to_improve"), default=[])
+    technical_topics = ensure_list_of_strings(data.get("technical_topics_to_revise") or data.get("topics_to_review"), default=[])
+    comm_recommendations = ensure_list_of_strings(data.get("communication_recommendations") or data.get("recommendations"), default=[])
+    readiness = str(data.get("interview_readiness_level") or "").strip()
+    hiring_recommendation = str(data.get("hiring_recommendation") or data.get("verdict") or "").strip()
 
     return {
         "summary": summary,
@@ -296,16 +351,36 @@ def validate_final_report(data: Any) -> Dict[str, Any]:
 
 
 def validate_coding_evaluation(data: Any) -> Dict[str, Any]:
-    """Validates code submission evaluation."""
-    if not isinstance(data, dict):
-        raise AIValidationError("Coding evaluation must be a JSON object.")
-    success = bool(data.get("success", True))
-    clarity = clamp_score(data.get("clarity_score") or data.get("clarity"), 0, 10, default=7)
-    confidence = clamp_score(data.get("confidence_score") or data.get("confidence"), 0, 10, default=7)
-    feedback = str(data.get("feedback") or "Code evaluated.").strip()
-    suggestions = ensure_list_of_strings(data.get("suggestions") or data.get("improvements"))
+    """Validates code submission evaluation strictly without fabricating passes or scores."""
+    if not isinstance(data, dict) or not data:
+        raise AIValidationError("Coding evaluation must be a non-empty JSON object.")
+
+    raw_success = data.get("success")
+    if not isinstance(raw_success, bool):
+        raise AIValidationError("Coding evaluation missing explicit boolean 'success' field.")
+
+    raw_clarity = data["clarity_score"] if "clarity_score" in data else data.get("clarity")
+    clarity = _parse_strict_score(raw_clarity, 0, 10)
+    if clarity is None:
+        raise AIValidationError("Coding evaluation missing valid numeric clarity_score (0-10).")
+
+    raw_confidence = data["confidence_score"] if "confidence_score" in data else data.get("confidence")
+    confidence = _parse_strict_score(raw_confidence, 0, 10)
+    if confidence is None:
+        raise AIValidationError("Coding evaluation missing valid numeric confidence_score (0-10).")
+
+    raw_feedback = data.get("feedback")
+    if not isinstance(raw_feedback, str) or not raw_feedback.strip():
+        raise AIValidationError("Coding evaluation missing non-empty feedback.")
+    feedback = raw_feedback.strip()
+
+    raw_suggestions = data.get("suggestions") if data.get("suggestions") is not None else data.get("improvements")
+    if raw_suggestions is not None and not isinstance(raw_suggestions, (list, str)):
+        raise AIValidationError("Coding evaluation 'suggestions' must be a list or string.")
+    suggestions = ensure_list_of_strings(raw_suggestions)
+
     return {
-        "success": success,
+        "success": raw_success,
         "clarity_score": clarity,
         "confidence_score": confidence,
         "feedback": feedback,
@@ -314,31 +389,64 @@ def validate_coding_evaluation(data: Any) -> Dict[str, Any]:
 
 
 def validate_resume_analysis(data: Any) -> Dict[str, Any]:
-    """Validates resume scoring and extraction output."""
-    if not isinstance(data, dict):
-        raise AIValidationError("Resume analysis must be a JSON object.")
-    
+    """Validates resume scoring and extraction output without fabricating scores or defaults."""
+    if not isinstance(data, dict) or not data:
+        raise AIValidationError("Resume analysis must be a non-empty JSON object.")
+
     raw_score = data.get("score") if data.get("score") is not None else data.get("ats_score")
-    ats_score = clamp_score(raw_score, 0, 100, default=75)
-    summary = str(data.get("summary") or "Resume parsed and evaluated.").strip()
-    extracted_skills = ensure_list_of_strings(data.get("extracted_skills") or data.get("skills"))
+    ats_score = _parse_strict_score(raw_score, 0, 100)
+    if ats_score is None:
+        raise AIValidationError("Resume analysis missing a valid numeric ATS score.")
+
+    raw_summary = data.get("summary")
+    if not isinstance(raw_summary, str) or not raw_summary.strip():
+        raise AIValidationError("Resume analysis missing non-empty summary.")
+    summary = raw_summary.strip()
+
+    for list_field in (
+        "extracted_skills",
+        "skills",
+        "strengths",
+        "improvements",
+        "missing_keywords",
+        "missing_skills",
+        "items_to_delete",
+        "parts_to_delete",
+        "deletions",
+        "interview_focus_areas",
+    ):
+        val = data.get(list_field)
+        if val is not None and not isinstance(val, (list, str)):
+            raise AIValidationError(f"Resume analysis field '{list_field}' must be a list or string.")
+
+    extracted_skills = ensure_list_of_strings(data.get("extracted_skills") if data.get("extracted_skills") is not None else data.get("skills"))
     strengths = ensure_list_of_strings(data.get("strengths"))
     improvements = ensure_list_of_strings(data.get("improvements"))
-    missing_keywords = ensure_list_of_strings(data.get("missing_keywords") or data.get("missing_skills"))
-    
-    cat_scores = data.get("category_scores") or {}
-    if not isinstance(cat_scores, dict):
-        cat_scores = {}
+    missing_keywords = ensure_list_of_strings(data.get("missing_keywords") if data.get("missing_keywords") is not None else data.get("missing_skills"))
 
-    category_scores = {
-        "technical_skills_match": clamp_score(cat_scores.get("technical_skills_match"), 0, 100, default=min(100, max(30, ats_score + 2))),
-        "experience_relevance": clamp_score(cat_scores.get("experience_relevance"), 0, 100, default=min(100, max(30, ats_score - 3))),
-        "quantified_impact": clamp_score(cat_scores.get("quantified_impact"), 0, 100, default=min(100, max(25, ats_score - 10))),
-        "formatting_ats_parseability": clamp_score(cat_scores.get("formatting_ats_parseability"), 0, 100, default=min(100, max(40, ats_score + 5))),
-    }
+    raw_cat_scores = data.get("category_scores")
+    if raw_cat_scores is not None and not isinstance(raw_cat_scores, dict):
+        raise AIValidationError("Resume analysis 'category_scores' must be a JSON object.")
+
+    category_scores: Dict[str, Optional[int]] = {}
+    for key in (
+        "technical_skills_match",
+        "experience_relevance",
+        "quantified_impact",
+        "formatting_ats_parseability",
+    ):
+        if isinstance(raw_cat_scores, dict) and key in raw_cat_scores and raw_cat_scores[key] is not None:
+            parsed_sub = _parse_strict_score(raw_cat_scores[key], 0, 100)
+            if parsed_sub is None:
+                raise AIValidationError(f"Resume analysis invalid score in category_scores.{key}.")
+            category_scores[key] = parsed_sub
+        else:
+            category_scores[key] = None
 
     bullet_improvements = []
     raw_bullets = data.get("bullet_improvements")
+    if raw_bullets is not None and not isinstance(raw_bullets, list):
+        raise AIValidationError("Resume analysis 'bullet_improvements' must be a list.")
     if isinstance(raw_bullets, list):
         for b in raw_bullets:
             if isinstance(b, dict) and b.get("original") and b.get("optimized"):
@@ -349,7 +457,9 @@ def validate_resume_analysis(data: Any) -> Dict[str, Any]:
 
     interview_focus_areas = ensure_list_of_strings(data.get("interview_focus_areas"))
     items_to_delete = ensure_list_of_strings(
-        data.get("items_to_delete") or data.get("parts_to_delete") or data.get("deletions")
+        data.get("items_to_delete")
+        if data.get("items_to_delete") is not None
+        else (data.get("parts_to_delete") if data.get("parts_to_delete") is not None else data.get("deletions"))
     )
 
     return {

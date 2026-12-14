@@ -12,6 +12,8 @@ from utils.middleware import rate_limit
 from utils.resume_parser import extract_text_from_file
 from extensions import get_db
 from services.ai import (
+    AIServiceError,
+    AIValidationError,
     gemini_service,
     build_resume_analysis_prompt,
     validate_resume_analysis,
@@ -69,6 +71,7 @@ def score_resume(current_user):
             job_description=job_description
         )
 
+        user_id = str(current_user["id"])
         try:
             ai_res = gemini_service.execute_structured_request(
                 prompt=prompt,
@@ -76,17 +79,32 @@ def score_resume(current_user):
                 validator=validate_resume_analysis,
             )
             result_data = ai_res.data
-            record_ai_usage("RESUME_SCORING", result=ai_res, user_id=str(current_user["id"]))
-        except Exception as e:
-            logger.warning(f"Resume AI analysis error: {e}. Returning safe heuristic fallback.")
-            result_data = {
-                "score": 75,
-                "improvement_tips": ["Include more quantifiable metrics", "Highlight core architecture tools"],
-                "summary": f"Resume parsed and aligned with {target_role} requirements.",
-                "missing_keywords": ["System Design", "Cloud Infrastructure", "CI/CD"],
-                "strengths": ["Clear technical foundation", "Standard readable layout"],
-                "weaknesses": ["Impact metrics could be more prominent"],
-            }
+            record_ai_usage("RESUME_SCORING", result=ai_res, user_id=user_id)
+        except AIValidationError as val_err:
+            logger.warning("Resume AI analysis validation failed (%s)", type(val_err).__name__)
+            record_ai_usage(
+                "RESUME_SCORING",
+                user_id=user_id,
+                status="unavailable",
+                model="none",
+                validation_failed=True,
+            )
+            return jsonify({
+                "error": "AI resume evaluation is temporarily unavailable.",
+                "ai_unavailable": True,
+            }), 503
+        except AIServiceError as ai_err:
+            logger.warning("Resume AI analysis unavailable (%s)", type(ai_err).__name__)
+            record_ai_usage(
+                "RESUME_SCORING",
+                user_id=user_id,
+                status="unavailable",
+                model="none",
+            )
+            return jsonify({
+                "error": "AI resume evaluation is temporarily unavailable.",
+                "ai_unavailable": True,
+            }), 503
 
         # Save history to Neon
         with get_db() as conn:
@@ -97,15 +115,15 @@ def score_resume(current_user):
                     VALUES (%s, %s, %s, %s)
                     """,
                     (
-                        str(current_user["id"]),
+                        user_id,
                         target_role,
-                        result_data.get("score") or result_data.get("ats_score", 75),
-                        result_data.get("summary"),
+                        result_data["score"],
+                        result_data["summary"],
                     )
                 )
 
         return jsonify(result_data), 200
 
     except Exception as e:
-        logger.error(f"Resume scoring error: {str(e)}")
+        logger.error("Resume scoring error: %s", type(e).__name__)
         return jsonify({"error": "Failed to analyze resume"}), 500

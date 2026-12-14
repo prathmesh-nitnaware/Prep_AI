@@ -93,8 +93,8 @@ def delete_resume(current_user):
     try:
         clear_resume_fields(str(current_user["id"]))
         return jsonify({"success": True, "message": "Resume deleted successfully"}), 200
-    except Exception as e:
-        return jsonify({"error": str(e)}), 500
+    except Exception:
+        return jsonify({"error": "Failed to delete resume"}), 500
 
 
 @profile_bp.route("/update", methods=["PUT"])
@@ -116,5 +116,5 @@ def update_profile(current_user):
 
         return jsonify({"message": "Profile updated successfully"}), 200
 
-    except Exception as e:
-        return jsonify({"error": str(e)}), 500
+    except Exception:
+        return jsonify({"error": "Failed to update profile"}), 500

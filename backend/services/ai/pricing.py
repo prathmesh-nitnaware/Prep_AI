@@ -41,6 +41,12 @@ AI_MODEL_PRICING: Dict[str, Dict[str, Any]] = {
         "input_per_million": 0.0,
         "output_per_million": 0.0,
     },
+    "unavailable": {
+        "pricing_version": "unavailable_v1",
+        "effective_date": "2026-01-01",
+        "input_per_million": 0.0,
+        "output_per_million": 0.0,
+    },
 }
 
 # Default fallback pricing if an unlisted model is specified
@@ -61,6 +67,8 @@ def get_model_pricing_metadata(model_name: Optional[str]) -> Dict[str, Any]:
         return DEFAULT_MODEL_PRICING
 
     clean_model = model_name.lower().strip()
+    if clean_model in ("none", "unknown", "unavailable"):
+        return AI_MODEL_PRICING["unavailable"]
     if clean_model.startswith("ollama") or "ollama" in clean_model:
         return AI_MODEL_PRICING["ollama"]
     if clean_model.startswith("fallback") or "fallback" in clean_model:

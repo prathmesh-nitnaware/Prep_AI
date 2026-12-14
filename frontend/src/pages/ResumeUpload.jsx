@@ -4,6 +4,46 @@ import { UploadCloud, FileText, X, ArrowRight, Target, Loader2, AlertCircle, Spa
 import { api } from '../services/api';
 import './ResumeUpload.css';
 
+export const extractResumeUploadError = (err) => {
+  const payload = err?.response?.data && typeof err.response.data === 'object' ? err.response.data : err;
+  const status = err?.response?.status ?? payload?.status ?? null;
+  const backendError =
+    (typeof payload?.error === 'string' && payload.error.trim()) ||
+    (typeof payload?.message === 'string' && payload.message.trim()) ||
+    '';
+
+  if (payload?.ai_unavailable === true || status === 503) {
+    return backendError || 'AI resume evaluation is temporarily unavailable. Please try again in a moment.';
+  }
+
+  if (payload?.networkError || (!status && !err?.response)) {
+    return backendError && backendError !== 'Server error'
+      ? `Network error: ${backendError}. Please check your connection and try again.`
+      : 'Unable to reach the server. Please check your connection and try again.';
+  }
+
+  if (backendError) {
+    return backendError;
+  }
+
+  return 'Resume analysis failed. Please verify the document format.';
+};
+
+export const submitResumeAnalysis = async ({ file, targetRole, scoreResume = api.scoreResume, navigate }) => {
+  const formData = new FormData();
+  formData.append('resume', file);
+  formData.append('job_description', targetRole);
+
+  const response = await scoreResume(formData);
+  navigate('/resume/result', {
+    state: {
+      results: response,
+      job_role: targetRole,
+    },
+  });
+  return response;
+};
+
 const ResumeUpload = () => {
   const [file, setFile] = useState(null);
   const [targetRole, setTargetRole] = useState('');
@@ -34,21 +74,11 @@ const ResumeUpload = () => {
     setLoading(true);
     setError(null);
 
-    const formData = new FormData();
-    formData.append('resume', file);
-    formData.append('job_description', targetRole);
-
     try {
-      const response = await api.scoreResume(formData);
-      navigate('/resume/result', {
-        state: {
-          results: response,
-          job_role: targetRole,
-        },
-      });
+      await submitResumeAnalysis({ file, targetRole, scoreResume: api.scoreResume, navigate });
     } catch (err) {
       console.error('Upload/Processing Error:', err);
-      setError(err.response?.data?.error || 'Resume analysis failed. Please verify the document format.');
+      setError(extractResumeUploadError(err));
     } finally {
       setLoading(false);
     }

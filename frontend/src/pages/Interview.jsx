@@ -89,11 +89,12 @@ const Interview = () => {
       const data = await api.initiateInterview(config);
 
       if (!data.session_id || !data.question) {
-        alert('Backend response invalid. Please verify server status.');
+        setError('Backend response invalid. Please verify server status.');
         return;
       }
 
-      navigate('/interview/session', {
+      sessionStorage.setItem('active_interview_session_id', data.session_id);
+      navigate(`/interview/session?sessionId=${encodeURIComponent(data.session_id)}`, {
         state: {
           session_id: data.session_id,
           question: data.question,
@@ -102,7 +103,7 @@ const Interview = () => {
       });
     } catch (err) {
       console.error('Interview Init Error:', err);
-      alert(err.message || 'Failed to initialize interview environment.');
+      setError(err?.error || err?.message || 'Failed to initialize interview environment.');
     } finally {
       setLoading(false);
     }
@@ -218,7 +219,7 @@ const Interview = () => {
               />
               {error && (
                 <span style={{ color: '#ef4444', fontSize: '0.75rem' }}>
-                  Please specify a target role.
+                  {typeof error === 'string' ? error : 'Please specify a target role.'}
                 </span>
               )}
             </div>
