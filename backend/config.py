@@ -53,6 +53,7 @@ class Config:
 
     # Self-Hosted Judge0 CE via Docker (Coding Dojo Sandbox Execution)
     JUDGE0_API_URL = os.getenv("JUDGE0_API_URL", "").strip().rstrip("/")
+    JUDGE0_AUTH_TOKEN = os.getenv("JUDGE0_AUTH_TOKEN", "").strip()
     JUDGE0_REQUEST_TIMEOUT = max(1.0, float(os.getenv("JUDGE0_REQUEST_TIMEOUT", "15")))
     JUDGE0_POLL_INTERVAL = max(0.05, float(os.getenv("JUDGE0_POLL_INTERVAL", "0.5")))
     JUDGE0_MAX_POLL_ATTEMPTS = max(1, min(60, int(os.getenv("JUDGE0_MAX_POLL_ATTEMPTS", "20"))))
@@ -96,6 +97,7 @@ class Config:
         raw_per_proc = os.getenv("JUDGE0_PER_PROCESS_LIMITS", "").strip().lower()
         return {
             "api_url": (os.getenv("JUDGE0_API_URL") or cls.JUDGE0_API_URL or "").strip().rstrip("/"),
+            "auth_token": (os.getenv("JUDGE0_AUTH_TOKEN") or cls.JUDGE0_AUTH_TOKEN or "").strip(),
             "request_timeout": max(1.0, float(os.getenv("JUDGE0_REQUEST_TIMEOUT", str(cls.JUDGE0_REQUEST_TIMEOUT)))),
             "poll_interval": max(0.05, float(os.getenv("JUDGE0_POLL_INTERVAL", str(cls.JUDGE0_POLL_INTERVAL)))),
             "max_poll_attempts": max(1, min(60, int(os.getenv("JUDGE0_MAX_POLL_ATTEMPTS", str(cls.JUDGE0_MAX_POLL_ATTEMPTS))))),

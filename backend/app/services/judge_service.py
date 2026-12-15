@@ -175,10 +175,14 @@ class Judge0Service:
 
     @staticmethod
     def _headers(cfg: Dict[str, Any]) -> Dict[str, str]:
-        return {
+        headers = {
             "Content-Type": "application/json",
             "Accept": "application/json",
         }
+        token = str(cfg.get("auth_token") or "").strip()
+        if token:
+            headers["X-Auth-Token"] = token
+        return headers
 
     @staticmethod
     def _require_config() -> Dict[str, Any]:
@@ -186,6 +190,9 @@ class Judge0Service:
         api_url = cfg.get("api_url", "")
         if not api_url or not api_url.startswith(("http://", "https://")) or "<" in api_url:
             raise Judge0ConfigError("Judge0 execution service is not configured.")
+        auth_token = str(cfg.get("auth_token") or "").strip()
+        if auth_token and (auth_token.startswith("<") or "REPLACE_WITH" in auth_token.upper()):
+            raise Judge0ConfigError("Judge0 execution service authentication is not configured.")
         return cfg
 
     def get_language_id(self, language: str) -> int:
