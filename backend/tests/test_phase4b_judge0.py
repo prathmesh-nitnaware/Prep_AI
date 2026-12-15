@@ -190,6 +190,8 @@ def judge_env(monkeypatch):
 
     monkeypatch.setenv("JUDGE0_API_URL", "http://localhost:2358")
     monkeypatch.setattr(Config, "JUDGE0_API_URL", "http://localhost:2358")
+    monkeypatch.delenv("JUDGE0_AUTH_TOKEN", raising=False)
+    monkeypatch.setattr(Config, "JUDGE0_AUTH_TOKEN", "", raising=False)
     monkeypatch.setattr(Config, "JUDGE0_REQUEST_TIMEOUT", 5)
     monkeypatch.setattr(Config, "JUDGE0_POLL_INTERVAL", 0.0)
     monkeypatch.setattr(Config, "JUDGE0_MAX_POLL_ATTEMPTS", 3)
@@ -551,3 +553,90 @@ def test_per_process_limits_mode_adjusts_rlimit_as_for_js_and_java(judge_env, mo
     assert [p["memory_limit"] for p in seen_payloads] == [128000, 1024000, 5120000, 128000]
     assert all(p["enable_per_process_and_thread_time_limit"] is True for p in seen_payloads)
     assert all(p["enable_per_process_and_thread_memory_limit"] is True for p in seen_payloads)
+
+
+def test_judge0_auth_token_header_and_401_403_redaction(judge_env, monkeypatch, caplog):
+    seen_get_headers = []
+    seen_post_headers = []
+
+    def fake_get(url, headers=None, params=None, timeout=None):
+        seen_get_headers.append(dict(headers or {}))
+        if url.endswith("/languages"):
+            return _MockResponse(200, _default_languages())
+        return _MockResponse(200, {
+            "status": {"id": 3, "description": "Accepted"},
+            "stdout": "[0, 1]\n",
+            "stderr": None,
+            "compile_output": None,
+            "time": "0.01",
+            "memory": 3100,
+        })
+
+    def fake_post(url, headers=None, params=None, json=None, timeout=None):
+        seen_post_headers.append(dict(headers or {}))
+        return _MockResponse(201, {"token": "tok-auth-1"})
+
+    monkeypatch.setattr(judge_mod.requests, "get", fake_get)
+    monkeypatch.setattr(judge_mod.requests, "post", fake_post)
+
+    # 1. Token absent -> no X-Auth-Token sent (preserves local Docker compatibility)
+    res_no_auth = judge_mod.judge0_service.execute_challenge(
+        "def twoSum(n, t): return [0, 1]",
+        "python",
+        {"id": "dsa_1", "function_name": "twoSum", "execution_available": True, "test_cases": [{"input": "[2,7]\n9", "expected_output": "[0, 1]", "is_sample": True}]},
+    )
+    assert res_no_auth["success"] is True
+    assert all("X-Auth-Token" not in h for h in seen_get_headers + seen_post_headers)
+
+    # 2. Token configured -> X-Auth-Token sent on /languages, /submissions POST, and /submissions/{token} GET
+    secret_tok = "super_secret_judge0_token_value_987654"
+    judge_mod.clear_language_cache()
+    seen_get_headers.clear()
+    seen_post_headers.clear()
+    monkeypatch.setenv("JUDGE0_AUTH_TOKEN", secret_tok)
+
+    res_with_auth = judge_mod.judge0_service.execute_challenge(
+        "def twoSum(n, t): return [0, 1]",
+        "python",
+        {"id": "dsa_1", "function_name": "twoSum", "execution_available": True, "test_cases": [{"input": "[2,7]\n9", "expected_output": "[0, 1]", "is_sample": True}]},
+    )
+    assert res_with_auth["success"] is True
+    assert len(seen_get_headers) >= 2 and len(seen_post_headers) == 1
+    assert all(h.get("X-Auth-Token") == secret_tok for h in seen_get_headers + seen_post_headers)
+
+    # 3. HTTP 401 / 403 -> handled safely as 503 sandbox_unavailable without leaking token in body or logs
+    for status_code in (401, 403):
+        judge_mod.clear_language_cache()
+        caplog.clear()
+        monkeypatch.setattr(
+            judge_mod.requests,
+            "get",
+            lambda u, **k: _MockResponse(status_code, {"error": f"unauthorized {secret_tok}"}),
+        )
+        resp = judge_env["client"].post(
+            "/api/coding/submit",
+            headers=judge_env["h1"],
+            json={"challenge_id": "dsa_1", "code": "def twoSum(n, t): return [0, 1]", "language": "python", "action": "submit"},
+        )
+        assert resp.status_code == 503
+        body = resp.get_json()
+        assert body["sandbox_unavailable"] is True
+        assert secret_tok not in resp.get_data(as_text=True)
+        assert secret_tok not in caplog.text
+        assert len(judge_env["store"]["coding_submissions"]) == 0
+
+    # 4. Placeholder token rejected before outbound HTTP requests
+    judge_mod.clear_language_cache()
+    monkeypatch.setenv("JUDGE0_AUTH_TOKEN", "<GENERATE_RANDOM_JUDGE0_AUTH_TOKEN>")
+    monkeypatch.setattr(
+        judge_mod.requests,
+        "get",
+        lambda *a, **k: (_ for _ in ()).throw(AssertionError("HTTP call must not run for placeholder token")),
+    )
+    placeholder_resp = judge_env["client"].post(
+        "/api/coding/submit",
+        headers=judge_env["h1"],
+        json={"challenge_id": "dsa_1", "code": "def twoSum(n, t): return [0, 1]", "language": "python", "action": "submit"},
+    )
+    assert placeholder_resp.status_code == 503
+    assert placeholder_resp.get_json()["sandbox_unavailable"] is True
