@@ -273,7 +273,27 @@ def test_coding_prompt_isolates_untrusted_code_and_neutralizes_fences():
     assert "Declared Language: pythonevil" in prompt
 
 
-# ── 4. AI Failure Handling & Zero DB Insertion ───────────────────────────────
+# ── 4. AI Review Failure Handling & Judge0-Authoritative Persistence ─────────
+
+def _fake_judge0_exec(source_code, language, challenge):
+    passed = "PASS_MARKER" in source_code
+    total = len(challenge.get("test_cases") or []) or 4
+    return {
+        "success": passed,
+        "execution_status": "accepted" if passed else "wrong_answer",
+        "passed_tests": total if passed else 0,
+        "total_tests": total,
+        "compilation_error": None,
+        "runtime_error": None,
+        "timed_out": False,
+        "execution_time_s": 0.012,
+        "memory_kb": 4096,
+        "test_results": [
+            {"case": i + 1, "hidden": i > 0, "passed": passed, "status": "Accepted" if passed else "Wrong Answer", "time": "0.012", "memory": 4096}
+            for i in range(total)
+        ],
+    }
+
 
 @pytest.mark.parametrize(
     "exc, expected_validation_failed",
@@ -282,25 +302,27 @@ def test_coding_prompt_isolates_untrusted_code_and_neutralizes_fences():
         (AIValidationError("malformed JSON payload from model"), True),
     ],
 )
-def test_coding_ai_failure_returns_503_and_does_not_persist(coding_env, monkeypatch, exc, expected_validation_failed):
+def test_coding_ai_review_failure_does_not_fabricate_scores_when_judge0_runs(coding_env, monkeypatch, exc, expected_validation_failed):
     def fail_ai(*args, **kwargs):
         raise exc
 
+    monkeypatch.setattr(coding_routes.judge0_service, "execute_challenge", _fake_judge0_exec)
     monkeypatch.setattr(coding_routes.gemini_service, "execute_structured_request", fail_ai)
 
     resp = coding_env["client"].post(
         "/api/coding/submit",
         headers=coding_env["h1"],
-        json={"challenge_id": "dsa_1", "code": "def twoSum(n, t): return [0, 1]", "language": "python", "action": "submit"},
+        json={"challenge_id": "dsa_1", "code": "# PASS_MARKER\ndef twoSum(n, t): return [0, 1]", "language": "python", "action": "run"},
     )
-    assert resp.status_code == 503
+    assert resp.status_code == 200
     body = resp.get_json()
-    assert body == {
-        "error": "AI code evaluation is temporarily unavailable.",
-        "ai_unavailable": True,
-    }
-    assert "success" not in body
-    assert "127.0.0.1" not in body["error"]
+    assert body["success"] is True
+    assert body["passed_tests"] == body["total_tests"]
+    assert body["ai_feedback_available"] is False
+    assert body["clarity_score"] is None
+    assert body["confidence_score"] is None
+    assert body["suggestions"] == []
+    assert "127.0.0.1" not in body["feedback"]
     assert len(coding_env["store"]["coding_submissions"]) == 0
     assert len(coding_env["usage_calls"]) == 1
     assert coding_env["usage_calls"][0]["status"] == "unavailable"
@@ -311,10 +333,8 @@ def test_coding_ai_failure_returns_503_and_does_not_persist(coding_env, monkeypa
 
 def test_run_vs_submit_persistence_and_leaderboard_aggregation(coding_env, monkeypatch):
     def scripted_ai(prompt, request_type, validator, **kwargs):
-        if "PASS_MARKER" in prompt:
-            payload = {"success": True, "clarity_score": 9, "confidence_score": 9, "feedback": "Optimal hash map solution.", "suggestions": ["Handle empty input explicitly"]}
-        else:
-            payload = {"success": False, "clarity_score": 3, "confidence_score": 2, "feedback": "Missing loop logic.", "suggestions": ["Use a dict"]}
+        # Deliberately always claim success=True to prove AI cannot override Judge0 failure
+        payload = {"success": True, "clarity_score": 9, "confidence_score": 9, "feedback": "Review note.", "suggestions": ["Handle empty input explicitly"]}
         return AIResult(
             data=validator(payload),
             usage=TokenUsage(input_tokens=80, output_tokens=40, total_tokens=120),
@@ -328,6 +348,7 @@ def test_run_vs_submit_persistence_and_leaderboard_aggregation(coding_env, monke
             status="success",
         )
 
+    monkeypatch.setattr(coding_routes.judge0_service, "execute_challenge", _fake_judge0_exec)
     monkeypatch.setattr(coding_routes.gemini_service, "execute_structured_request", scripted_ai)
 
     # action='run' must NOT insert into coding_submissions
@@ -340,7 +361,7 @@ def test_run_vs_submit_persistence_and_leaderboard_aggregation(coding_env, monke
     assert run_res.get_json()["success"] is True
     assert len(coding_env["store"]["coding_submissions"]) == 0
 
-    # action='submit' with success=False saves row but grants 0 leaderboard score
+    # action='submit' failing Judge0 tests saves success=False & grants 0 score even when AI says success=True
     fail_sub = coding_env["client"].post(
         "/api/coding/submit",
         headers=coding_env["h2"],
@@ -349,7 +370,7 @@ def test_run_vs_submit_persistence_and_leaderboard_aggregation(coding_env, monke
     assert fail_sub.status_code == 200
     assert fail_sub.get_json()["success"] is False
 
-    # action='submit' twice on same challenge with success=True counts DISTINCT challenge once (500 PTS)
+    # action='submit' twice on same challenge passing Judge0 counts DISTINCT challenge once (500 PTS)
     for _ in range(2):
         ok_sub = coding_env["client"].post(
             "/api/coding/submit",

@@ -77,6 +77,11 @@ def create_app():
     app = Flask(__name__)
     app.config["SECRET_KEY"] = Config.get_secret_key()
     app.config["DEBUG"] = False if is_prod else (os.getenv("FLASK_DEBUG", "false").lower() in ("true", "1", "t"))
+    app.config["MAX_CONTENT_LENGTH"] = 52 * 1024 * 1024  # 52MB max multipart body (50MB recording + overhead)
+
+    @app.errorhandler(413)
+    def handle_request_entity_too_large(_err):
+        return jsonify({"error": "Uploaded payload exceeds maximum allowed size."}), 413
 
     # Primary CORS setup via flask-cors
     CORS(
@@ -136,13 +141,19 @@ def create_app():
 
     @app.route("/api/health")
     def health():
-        return {"status": "production-ready", "ai": "active"}
+        return {
+            "status": "production-ready",
+            "ai": "active",
+            "recordings_enabled": Config.is_recordings_enabled(),
+        }
 
     @app.route("/api/metrics")
     @admin_required
     def metrics(current_user):
         """Admin-only internal metrics endpoint — cache stats, rate limiter state."""
-        return jsonify(get_metrics())
+        data = get_metrics()
+        data["recordings_enabled"] = Config.is_recordings_enabled()
+        return jsonify(data)
 
     @app.route("/api/lb-test")
     @app.route("/lb-test")

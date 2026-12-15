@@ -11,6 +11,7 @@ from utils.auth_helpers import token_required
 from utils.middleware import rate_limit
 from utils.resume_parser import extract_text_from_file
 from extensions import get_db
+from services.ats_matcher import analyze_resume_vs_jd
 from services.ai import (
     AIServiceError,
     AIValidationError,
@@ -41,15 +42,19 @@ def score_resume(current_user):
 
         safe_name = secure_filename(file.filename)
         _, ext = os.path.splitext(safe_name.lower())
-        if ext not in ALLOWED_EXTENSIONS:
+        if not safe_name or ext not in ALLOWED_EXTENSIONS:
             return jsonify({"error": "Invalid file type. Only PDF, DOCX, and TXT files are allowed."}), 400
 
-        file_bytes = file.read()
+        file_bytes = file.read(MAX_FILE_SIZE + 1)
+        if not file_bytes:
+            return jsonify({"error": "Uploaded file is empty."}), 400
         if len(file_bytes) > MAX_FILE_SIZE:
             return jsonify({"error": "File size exceeds the 10MB limit."}), 400
 
         if ext == ".pdf" and not file_bytes.startswith(b"%PDF-"):
             return jsonify({"error": "Invalid PDF file structure."}), 400
+        if ext == ".docx" and not file_bytes.startswith((b"PK\x03\x04", b"PK\x05\x06")):
+            return jsonify({"error": "Invalid DOCX file structure."}), 400
 
         raw_jd = str(request.form.get("job_description") or request.form.get("jd") or "").strip()
         target_role = str(request.form.get("role") or request.form.get("target_role") or "Software Engineer")[:100]
@@ -64,6 +69,15 @@ def score_resume(current_user):
         finally:
             if os.path.exists(tmp_path):
                 os.remove(tmp_path)
+
+        if not isinstance(resume_text, str) or not resume_text.strip():
+            return jsonify({"error": "Could not extract readable text from uploaded resume."}), 400
+
+        deterministic_match = analyze_resume_vs_jd(
+            resume_text=resume_text,
+            job_description=job_description,
+            target_role=target_role,
+        )
 
         prompt = build_resume_analysis_prompt(
             resume_text=resume_text,
@@ -105,6 +119,13 @@ def score_resume(current_user):
                 "error": "AI resume evaluation is temporarily unavailable.",
                 "ai_unavailable": True,
             }), 503
+
+        result_data["deterministic_match"] = deterministic_match
+        result_data["evaluation_source"] = "ai"
+        result_data["score_breakdown_meta"] = {
+            "ats_score_source": "ai_evaluation",
+            "keyword_match_source": deterministic_match["method"],
+        }
 
         # Save history to Neon
         with get_db() as conn:

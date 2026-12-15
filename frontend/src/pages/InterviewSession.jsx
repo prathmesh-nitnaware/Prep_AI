@@ -42,6 +42,9 @@ const InterviewSession = () => {
 
   // Explicit opt-in consent (unchecked by default) for optional .webm recording & upload
   const [recordingConsent, setRecordingConsent] = useState(false);
+  const [recordingsEnabled, setRecordingsEnabled] = useState(
+    typeof location.state?.recordings_enabled === 'boolean' ? location.state.recordings_enabled : true
+  );
 
   useEffect(() => {
     if (!sessionId) {
@@ -52,9 +55,22 @@ const InterviewSession = () => {
     sessionStorage.setItem('active_interview_session_id', sessionId);
 
     const recoverSessionIfNeeded = async () => {
+      if (typeof location.state?.recordings_enabled !== 'boolean') {
+        try {
+          const recCfg = await api.getRecordingConfig();
+          if (typeof recCfg?.recordings_enabled === 'boolean') {
+            setRecordingsEnabled(recCfg.recordings_enabled);
+          }
+        } catch (cfgErr) {
+          // Default behavior stays non-blocking
+        }
+      }
       if (questionData && sessionConfig) return true;
       try {
         const session = await api.getInterviewSession(sessionId);
+        if (typeof session.recordings_enabled === 'boolean') {
+          setRecordingsEnabled(session.recordings_enabled);
+        }
         if (session.status === 'completed') {
           navigate(`/interview/report/${sessionId}`, { replace: true });
           return false;
@@ -153,7 +169,8 @@ const InterviewSession = () => {
   };
 
   const startActualInterview = async () => {
-    const canRecord = (cameraStatus === 'ready' || micStatus === 'ready') && recordingConsent;
+    const canRecord =
+      recordingsEnabled && (cameraStatus === 'ready' || micStatus === 'ready') && recordingConsent;
     try {
       await api.setRecordingConsent(sessionId, canRecord);
     } catch (err) {
@@ -168,6 +185,7 @@ const InterviewSession = () => {
         config: sessionConfig,
         session_id: sessionId,
         recordingConsent: canRecord,
+        recordings_enabled: recordingsEnabled,
       },
     });
   };
@@ -272,33 +290,48 @@ const InterviewSession = () => {
             </div>
           </div>
 
-          {/* Explicit Opt-In Recording Consent */}
-          <label
-            style={{
-              display: 'flex',
-              alignItems: 'flex-start',
-              gap: '0.6rem',
-              padding: '0.75rem',
-              borderRadius: '8px',
-              background: 'rgba(124, 92, 252, 0.08)',
-              border: '1px solid rgba(124, 92, 252, 0.25)',
-              fontSize: '0.78rem',
-              color: '#d1d1e0',
-              cursor: hardwareReadyForRecording ? 'pointer' : 'not-allowed',
-              opacity: hardwareReadyForRecording ? 1 : 0.6,
-            }}
-          >
-            <input
-              type="checkbox"
-              checked={recordingConsent}
-              disabled={!hardwareReadyForRecording}
-              onChange={(e) => setRecordingConsent(e.target.checked)}
-              style={{ marginTop: '2px' }}
-            />
-            <span>
-              <strong>Optional Session Recording Consent:</strong> Record my interview video/audio (.webm) and upload it privately to my PrepAI account for self-review (retained up to 30 days or until deleted). Leave unchecked for local-only delivery metrics with zero media upload.
-            </span>
-          </label>
+          {/* Explicit Opt-In Recording Consent or Disabled Notice */}
+          {recordingsEnabled ? (
+            <label
+              style={{
+                display: 'flex',
+                alignItems: 'flex-start',
+                gap: '0.6rem',
+                padding: '0.75rem',
+                borderRadius: '8px',
+                background: 'rgba(124, 92, 252, 0.08)',
+                border: '1px solid rgba(124, 92, 252, 0.25)',
+                fontSize: '0.78rem',
+                color: '#d1d1e0',
+                cursor: hardwareReadyForRecording ? 'pointer' : 'not-allowed',
+                opacity: hardwareReadyForRecording ? 1 : 0.6,
+              }}
+            >
+              <input
+                type="checkbox"
+                checked={recordingConsent}
+                disabled={!hardwareReadyForRecording}
+                onChange={(e) => setRecordingConsent(e.target.checked)}
+                style={{ marginTop: '2px' }}
+              />
+              <span>
+                <strong>Optional Session Recording Consent:</strong> Record my interview video/audio (.webm) and upload it privately to my PrepAI account for self-review (retained up to 30 days or until deleted). Leave unchecked for local-only delivery metrics with zero media upload.
+              </span>
+            </label>
+          ) : (
+            <div
+              style={{
+                padding: '0.75rem',
+                borderRadius: '8px',
+                background: 'rgba(148, 163, 184, 0.08)',
+                border: '1px solid rgba(148, 163, 184, 0.25)',
+                fontSize: '0.78rem',
+                color: '#cbd5e1',
+              }}
+            >
+              <strong>Local-Only Telemetry Mode:</strong> Server-side session video/audio recording is disabled for this deployment. Your interview runs normally using local browser delivery analytics with zero media upload.
+            </div>
+          )}
 
           <p className="hardware-reassurance-note">
             Note: If camera or microphone permissions are not granted, you can answer questions directly via the typed response box without score penalties.

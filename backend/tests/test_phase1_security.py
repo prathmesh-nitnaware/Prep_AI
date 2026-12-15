@@ -40,8 +40,14 @@ class _FakeCursor:
             return
 
         if "from users where email = %s" in q:
-            email = str(params[0]).strip().lower()
-            self._one = self.store["users"].get(email)
+            target = str(params[0])
+            if "lower(trim(email))" in q:
+                clean = target.strip().lower()
+                matches = [u for u in self.store["users"].values() if str(u.get("email", "")).strip().lower() == clean]
+                matches.sort(key=lambda u: 0 if str(u.get("role") or "").strip().lower() == "admin" else 1)
+                self._one = matches[0] if matches else None
+            else:
+                self._one = self.store["users"].get(target)
             return
 
         if "from users where id = %s" in q:
@@ -837,3 +843,104 @@ def test_legacy_admin_hint_and_judge_placeholder_removed(monkeypatch):
     res = JudgeService.execute("print(1)", "python")
     assert "error" in res
     assert "not configured" in res["error"].lower()
+
+
+def test_google_oauth_blocks_admin_case_variants_and_preserves_role(app_ctx):
+    client = app_ctx["client"]
+    store = app_ctx["store"]
+    admin_before = store["users"]["admin.user@example.com"]
+
+    # Seed mixed-case DB admin email & case-variant admin role (simulating legacy/manual Neon rows)
+    mixed_admin_id = str(uuid.uuid4())
+    store["users"]["MixedCase.Admin@Example.COM"] = {
+        "id": mixed_admin_id,
+        "name": "Mixed Case Admin",
+        "email": "MixedCase.Admin@Example.COM",
+        "password_hash": generate_password_hash("AdminPass123!"),
+        "role": " Admin ",
+        "is_verified": True,
+        "email_verified": True,
+        "onboarding_completed": True,
+        "created_at": datetime.now(timezone.utc),
+    }
+
+    # 1. Existing lowercase admin Google login -> 403, repeated attempts blocked, role unchanged
+    admin_claims = {
+        "iss": "https://accounts.google.com",
+        "aud": "test-google-client-id.apps.googleusercontent.com",
+        "sub": "sub-admin-1",
+        "email": "ADMIN.USER@EXAMPLE.COM",
+        "email_verified": True,
+        "name": "Admin User",
+        "role": "candidate",  # Even if Google profile somehow included a role claim
+    }
+    with patch("routes.auth.id_token.verify_oauth2_token", return_value=admin_claims):
+        for _ in range(2):
+            r = client.post("/api/auth/google", json={"credential": "admin.tok", "role": "candidate"})
+            assert r.status_code == 403
+            body = r.get_json()
+            assert "token" not in body
+    assert store["users"]["admin.user@example.com"]["role"] == "admin"
+    assert store["users"]["admin.user@example.com"]["id"] == admin_before["id"]
+
+    # 2. Mixed-case DB admin email + role ' Admin ' -> MUST match via LOWER(TRIM(email)), return 403, never create duplicate
+    mixed_claims = {
+        "iss": "https://accounts.google.com",
+        "aud": "test-google-client-id.apps.googleusercontent.com",
+        "sub": "sub-admin-2",
+        "email": "mixedcase.admin@example.com",
+        "email_verified": True,
+        "name": "Mixed Case Admin",
+    }
+    user_count_before = len(store["users"])
+    with patch("routes.auth.id_token.verify_oauth2_token", return_value=mixed_claims):
+        r2 = client.post("/api/auth/google", json={"credential": "mixed.admin.tok"})
+        assert r2.status_code == 403
+        assert "token" not in r2.get_json()
+    assert len(store["users"]) == user_count_before
+    assert store["users"]["MixedCase.Admin@Example.COM"]["role"] == " Admin "
+
+    # 3. Existing candidate Google login succeeds with role == 'candidate' (ignoring client role='admin')
+    cand_claims = {
+        "iss": "https://accounts.google.com",
+        "aud": "test-google-client-id.apps.googleusercontent.com",
+        "sub": "sub-cand-1",
+        "email": "Candidate@Example.com",
+        "email_verified": True,
+        "name": "Candidate User",
+        "role": "admin",
+    }
+    with patch("routes.auth.id_token.verify_oauth2_token", return_value=cand_claims):
+        r3 = client.post("/api/auth/google", json={"credential": "cand.tok", "role": "admin"})
+        assert r3.status_code == 200
+        body3 = r3.get_json()
+        assert body3["user"]["id"] == app_ctx["candidate_id"]
+        assert body3["user"]["role"] == "candidate"
+        assert "token" in body3
+
+    # 4. Non-admin non-candidate custom role also blocked
+    mod_id = str(uuid.uuid4())
+    store["users"]["staff@example.com"] = {
+        "id": mod_id,
+        "name": "Staff",
+        "email": "staff@example.com",
+        "password_hash": generate_password_hash("StaffPass123!"),
+        "role": "moderator",
+        "is_verified": True,
+        "email_verified": True,
+        "onboarding_completed": True,
+        "created_at": datetime.now(timezone.utc),
+    }
+    with patch(
+        "routes.auth.id_token.verify_oauth2_token",
+        return_value={
+            "iss": "https://accounts.google.com",
+            "aud": "test-google-client-id.apps.googleusercontent.com",
+            "sub": "sub-staff",
+            "email": "staff@example.com",
+            "email_verified": True,
+        },
+    ):
+        r4 = client.post("/api/auth/google", json={"credential": "staff.tok"})
+        assert r4.status_code == 403
+        assert store["users"]["staff@example.com"]["role"] == "moderator"

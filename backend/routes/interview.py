@@ -18,6 +18,7 @@ import uuid
 from datetime import datetime, timedelta, timezone
 from flask import Blueprint, request, jsonify, send_file
 from werkzeug.utils import secure_filename
+from config import Config
 from utils.auth_helpers import token_required
 from utils.middleware import rate_limit, cache_response, invalidate_user_cache
 from extensions import get_db, dict_cursor
@@ -223,7 +224,8 @@ def initiate_session(current_user):
             "session": session,
             "session_id": session.get("id"),
             "question": first_q,
-            "first_question": first_q
+            "first_question": first_q,
+            "recordings_enabled": Config.is_recordings_enabled(),
         }), 200
 
     except AIServiceError as ae:
@@ -516,6 +518,7 @@ def get_session(current_user, session_id):
                 rec_available = False
 
         session["recording_available"] = rec_available
+        session["recordings_enabled"] = Config.is_recordings_enabled()
         session.pop("recording_url", None)
         return jsonify(session), 200
 
@@ -524,7 +527,16 @@ def get_session(current_user, session_id):
         return jsonify({"error": "Failed to load interview session"}), 500
 
 
-# ── RECORDING CONSENT ────────────────────────────────────────
+# ── RECORDING CONFIG & CONSENT ───────────────────────────────
+@interview_bp.route("/recording-config", methods=["GET"])
+@token_required
+def get_recording_config(current_user):
+    return jsonify({
+        "recordings_enabled": Config.is_recordings_enabled(),
+        "retention_days": RECORDING_RETENTION_DAYS,
+    }), 200
+
+
 @interview_bp.route("/session/<session_id>/recording-consent", methods=["POST"])
 @token_required
 def set_recording_consent(current_user, session_id):
@@ -535,6 +547,11 @@ def set_recording_consent(current_user, session_id):
         if data is None or not isinstance(data, dict) or not isinstance(data.get("consent"), bool):
             return jsonify({"error": "consent boolean is required"}), 400
         consent = data["consent"]
+        if consent and not Config.is_recordings_enabled():
+            return jsonify({
+                "error": "Server-side interview recording is disabled in this deployment.",
+                "recordings_enabled": False,
+            }), 403
         user_id = str(current_user["id"])
 
         with get_db() as conn:
@@ -567,6 +584,11 @@ def set_recording_consent(current_user, session_id):
 @token_required
 @rate_limit
 def upload_recording(current_user):
+    if not Config.is_recordings_enabled():
+        return jsonify({
+            "error": "Server-side interview recording storage is disabled in this deployment.",
+            "recordings_enabled": False,
+        }), 403
     try:
         session_id = request.form.get("session_id")
         if not session_id:

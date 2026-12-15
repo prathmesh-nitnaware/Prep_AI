@@ -19,7 +19,7 @@ class AIModelRouter:
     """
 
     def __init__(self):
-        self.default_model = os.getenv("AI_DEFAULT_MODEL", os.getenv("GEMINI_MODEL", "gemini-2.0-flash"))
+        self.default_model = os.getenv("AI_DEFAULT_MODEL", os.getenv("GEMINI_MODEL", "gemini-3.1-flash-lite"))
         self._routes: Dict[str, str] = {
             "QUESTION_GENERATION": os.getenv(
                 "AI_MODEL_QUESTION_GENERATION",

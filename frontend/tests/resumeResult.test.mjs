@@ -203,3 +203,47 @@ test('missing location state results renders No Resume Audit Data Found', () => 
   const html = renderWithState(null);
   assert.match(html, /No Resume Audit Data Found/);
 });
+
+test('deterministic JD keyword match panel renders distinctly from AI evaluation', () => {
+  const html = renderWithState({
+    job_role: 'Backend Engineer',
+    results: {
+      score: 82,
+      summary: 'Strong backend alignment.',
+      evaluation_source: 'ai',
+      deterministic_match: {
+        available: true,
+        jd_keyword_count: 4,
+        matched_keywords: ['Python', 'PostgreSQL'],
+        missing_keywords: ['Kubernetes', 'Redis'],
+        resume_skills: ['Python', 'PostgreSQL', 'Docker'],
+        match_percentage: 50,
+        method: 'deterministic_keyword_match_v1',
+      },
+    },
+  });
+
+  assert.match(html, /Overall ATS Score \(AI Evaluation\)/);
+  assert.match(html, /Deterministic JD Keyword Match/);
+  assert.match(html, /Exact Keyword Match Rate:.*50%.*2\/4 JD keywords matched/);
+  assert.match(html, /Matched JD Keywords \(2\)/);
+  assert.match(html, /Missing JD Keywords \(2\)/);
+  assert.match(html, /Kubernetes/);
+
+  const zeroMatchHtml = renderWithState({
+    job_role: 'Rust Systems',
+    results: {
+      score: 40,
+      summary: 'Low alignment.',
+      deterministic_match: {
+        available: true,
+        jd_keyword_count: 2,
+        matched_keywords: [],
+        missing_keywords: ['Rust', 'Kafka'],
+        resume_skills: [],
+        match_percentage: 0,
+      },
+    },
+  });
+  assert.match(zeroMatchHtml, /0%.*0\/2 JD keywords matched/);
+});

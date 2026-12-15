@@ -40,9 +40,11 @@ const InterviewLive = () => {
     parseInt(location.state?.config?.intensity, 10) || 5
   );
 
+  const serverRecordingsAllowed = location.state?.recordings_enabled !== false;
   const initialConsent =
-    location.state?.recordingConsent === true ||
-    sessionStorage.getItem(`recording_consent_${sessionId}`) === 'true';
+    serverRecordingsAllowed &&
+    (location.state?.recordingConsent === true ||
+      sessionStorage.getItem(`recording_consent_${sessionId}`) === 'true');
   const [recordingConsent, setRecordingConsent] = useState(initialConsent);
 
   const initialQuestion = location.state?.question || {
@@ -119,7 +121,10 @@ const InterviewLive = () => {
         });
         setMaxQuestions(totalTarget);
 
-        if (typeof state.recording_consent === 'boolean') {
+        if (session.recordings_enabled === false) {
+          activeConsent = false;
+          setRecordingConsent(false);
+        } else if (typeof state.recording_consent === 'boolean') {
           activeConsent = state.recording_consent;
           setRecordingConsent(activeConsent);
         }

@@ -386,7 +386,7 @@ class GeminiService:
                 err_msg = str(e).lower()
                 if "429" in err_msg or "quota" in err_msg or "rate limit" in err_msg:
                     raise AIRateLimitError(f"Gemini rate limit ({type(e).__name__})", model_used=model, provider="gemini") from e
-                if "timeout" in err_msg or "timed out" in err_msg:
+                if "timeout" in err_msg or "timed out" in err_msg or "deadline_exceeded" in err_msg or "504" in err_msg:
                     raise AITimeoutError(f"Gemini timeout ({type(e).__name__})", model_used=model, provider="gemini") from e
                 if not self.allow_ollama_fallback:
                     raise AIProviderUnavailableError(

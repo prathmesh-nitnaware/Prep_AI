@@ -163,7 +163,7 @@ def get_user_activity(current_user, user_id):
         avg_score = round(
             sum(int(i.get("overall_score") or 0) for i in interviews) / total_interviews, 1
         ) if total_interviews else 0
-        coding_solved = sum(1 for c in coding if c.get("success", False))
+        coding_solved = len({c.get("challenge_id") for c in coding if c.get("success") and c.get("challenge_id")})
 
         # Timeline
         timeline = []
@@ -193,7 +193,14 @@ def get_user_activity(current_user, user_id):
         timeline.sort(key=lambda x: x["date"], reverse=True)
 
         # Scores chart
-        sorted_iv    = sorted(interviews, key=lambda x: x.get("created_at") or datetime.min)
+        def _sort_dt(dt_val):
+            if not dt_val:
+                return datetime.min.replace(tzinfo=timezone.utc)
+            if dt_val.tzinfo is None:
+                return dt_val.replace(tzinfo=timezone.utc)
+            return dt_val
+
+        sorted_iv    = sorted(interviews, key=lambda x: _sort_dt(x.get("created_at")))
         scores_list  = [{"role": i.get("role", "Developer"), "score": int(i.get("overall_score") or 0)} for i in sorted_iv]
 
         # Activity chart — last 7 days

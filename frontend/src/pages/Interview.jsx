@@ -99,6 +99,7 @@ const Interview = () => {
           session_id: data.session_id,
           question: data.question,
           config,
+          recordings_enabled: data.recordings_enabled,
         },
       });
     } catch (err) {

@@ -53,12 +53,23 @@ const ResumeUpload = () => {
 
   const handleFileChange = (e) => {
     const selected = e.target.files[0];
-    if (selected && selected.type === 'application/pdf') {
-      setFile(selected);
-      setError(null);
-    } else {
-      setError('Please select a valid PDF file.');
+    if (!selected) return;
+    const ext = `.${(selected.name.split('.').pop() || '').toLowerCase()}`;
+    const validMime = [
+      'application/pdf',
+      'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+      'text/plain',
+    ].includes(selected.type);
+    if (!['.pdf', '.docx', '.txt'].includes(ext) && !validMime) {
+      setError('Invalid file type. Only PDF, DOCX, and TXT files are allowed.');
+      return;
     }
+    if (selected.size > 10 * 1024 * 1024) {
+      setError('File size exceeds the 10MB limit.');
+      return;
+    }
+    setFile(selected);
+    setError(null);
   };
 
   const handleUpload = async () => {
@@ -128,11 +139,11 @@ const ResumeUpload = () => {
           {!file ? (
             <label className="resume-dropzone">
               <UploadCloud size={36} className="dropzone-icon" />
-              <span className="dropzone-primary-text">Click to browse or drag PDF here</span>
-              <span className="dropzone-secondary-text">PDF format only (Max 5MB)</span>
+              <span className="dropzone-primary-text">Click to browse or drag resume here</span>
+              <span className="dropzone-secondary-text">PDF, DOCX, or TXT format (Max 10MB)</span>
               <input
                 type="file"
-                accept=".pdf"
+                accept=".pdf,.docx,.txt"
                 style={{ display: 'none' }}
                 onChange={handleFileChange}
                 disabled={loading}

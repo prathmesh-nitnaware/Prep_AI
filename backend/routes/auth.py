@@ -369,30 +369,38 @@ def google_auth():
             return jsonify({"error": "Verified Google token missing required identity claims"}), 401
 
         user = get_user_by_email(email)
-        if not user:
+        if user:
+            existing_role = str(user.get("role") or "candidate").strip().lower()
+            if existing_role != "candidate":
+                logger.warning("Blocked non-candidate Google OAuth sign-in attempt.")
+                return jsonify({"error": "Google Sign-In is restricted to candidate accounts."}), 403
+        else:
             # Create candidate account with unguessable random password placeholder
             placeholder_pw = secrets.token_urlsafe(32)
-            create_user(name, email, placeholder_pw)
-            verify_user(email)
+            try:
+                create_user(name, email, placeholder_pw)
+                verify_user(email)
+            except Exception:
+                # Concurrent OAuth signup may collide on unique email; re-read authoritative row
+                pass
             user = get_user_by_email(email)
-        elif user.get("role") == "admin":
-            # Never allow privilege escalation or admin access via email-matched OAuth alone
-            return jsonify({"error": "Administrator accounts must sign in using password authentication."}), 403
-
-        role = "candidate" if not user else user.get("role", "candidate")
-        if role == "admin":
-            return jsonify({"error": "Administrator accounts must sign in using password authentication."}), 403
+            if not user:
+                return jsonify({"error": "Google Sign-In failed. Please try again."}), 500
+            created_role = str(user.get("role") or "candidate").strip().lower()
+            if created_role != "candidate":
+                logger.warning("Blocked non-candidate Google OAuth race attempt.")
+                return jsonify({"error": "Google Sign-In is restricted to candidate accounts."}), 403
 
         token = _issue_access_token(email)
 
         return jsonify({
             "token": token,
             "user": {
-                "id": str(user.get("id")) if user else "",
+                "id": str(user.get("id")),
                 "email": email,
-                "name": user.get("name", name) if user else name,
-                "role": role,
-                "onboarding_completed": user.get("onboarding_completed", False) if user else False,
+                "name": user.get("name", name),
+                "role": "candidate",
+                "onboarding_completed": user.get("onboarding_completed", False),
                 "is_verified": True,
             }
         }), 200

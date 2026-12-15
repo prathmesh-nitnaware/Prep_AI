@@ -1,0 +1,37 @@
+# ==============================================================================
+# Self-Hosted Judge0 CE v1.13.1 Configuration Template
+# Copy to judge0/judge0.conf before running Docker Compose.
+# NEVER commit judge0/judge0.conf with real passwords!
+# ==============================================================================
+
+# Internal Judge0 PostgreSQL (for Judge0 queues/submissions only)
+POSTGRES_HOST=judge0-db
+POSTGRES_PORT=5432
+POSTGRES_DB=judge0
+POSTGRES_USER=judge0
+POSTGRES_PASSWORD=<CHANGE_ME_STRONG_POSTGRES_PASSWORD>
+
+# Internal Judge0 Redis (for Judge0 Resque worker queue only)
+REDIS_HOST=judge0-redis
+REDIS_PORT=6379
+REDIS_PASSWORD=<CHANGE_ME_STRONG_REDIS_PASSWORD>
+
+# Sandbox & Security Policy
+ENABLE_WAIT_RESULT=false
+ALLOW_ENABLE_NETWORK=false
+ENABLE_BATON=false
+MAINTENANCE_MODE=false
+
+# Execution Ceilings
+CPU_TIME_LIMIT=2
+MAX_CPU_TIME_LIMIT=5
+WALL_TIME_LIMIT=5
+MAX_WALL_TIME_LIMIT=10
+MEMORY_LIMIT=128000
+MAX_MEMORY_LIMIT=5120000
+MAX_PROCESSES_AND_OR_THREADS=30
+MAX_MAX_PROCESSES_AND_OR_THREADS=60
+# Cgroup v2 compatibility (Docker Desktop / WSL2 / Linux kernels >= 5.15 without cgroup v1)
+ENABLE_PER_PROCESS_AND_THREAD_TIME_LIMIT=true
+ENABLE_PER_PROCESS_AND_THREAD_MEMORY_LIMIT=true
+COUNT=2

@@ -21,9 +21,11 @@ const Login = () => {
 
   const handleGoogleSuccess = (userData) => {
     const currentUser = userData || JSON.parse(localStorage.getItem('user') || '{}');
-    if (currentUser?.role === 'admin') {
-      navigate('/admin', { replace: true });
-    } else if (currentUser?.onboarding_completed === false) {
+    if (currentUser?.role && String(currentUser.role).trim().toLowerCase() !== 'candidate') {
+      setError('Google Sign-In is restricted to candidate accounts.');
+      return;
+    }
+    if (currentUser?.onboarding_completed === false) {
       navigate('/onboarding', { replace: true });
     } else {
       navigate(from, { replace: true });

@@ -224,6 +224,11 @@ export const api = {
     return res.data;
   },
 
+  getRecordingConfig: async () => {
+    const res = await apiClient.get("/api/interview/recording-config");
+    return res.data;
+  },
+
   setRecordingConsent: async (sessionId, consent) => {
     const res = await apiClient.post(`/api/interview/session/${sessionId}/recording-consent`, {
       consent: Boolean(consent),

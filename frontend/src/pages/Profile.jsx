@@ -35,7 +35,7 @@ const Profile = () => {
   const [formData, setFormData] = useState({
     name: user?.name || '',
     email: user?.email || '',
-    role: user?.role || 'Software Engineer',
+    target_job: user?.target_job || '',
     bio: user?.bio || '',
     github: user?.github || '',
     linkedin: user?.linkedin || '',
@@ -79,6 +79,11 @@ const Profile = () => {
     const file = e.target.files[0];
     if (!file) return;
 
+    if (file.size > 10 * 1024 * 1024) {
+      alert('File size exceeds the 10MB limit.');
+      return;
+    }
+
     setIsUploading(true);
     const uploadData = new FormData();
     uploadData.append('resume', file);
@@ -89,7 +94,7 @@ const Profile = () => {
       });
       setResumeName(file.name);
     } catch (err) {
-      alert('Resume upload failed. Please verify the PDF format.');
+      alert(err?.error || err?.message || 'Resume upload failed. Please verify the file format.');
     } finally {
       setIsUploading(false);
     }
@@ -110,12 +115,13 @@ const Profile = () => {
     setSaving(true);
     setSaveSuccess(false);
     try {
-      await api.client.put('/api/profile/update', formData);
+      const { email, ...updatePayload } = formData;
+      await api.client.put('/api/profile/update', updatePayload);
       setSaveSuccess(true);
       setTimeout(() => setSaveSuccess(false), 3000);
     } catch (err) {
       console.error('Failed to save profile', err);
-      alert('Failed to update profile.');
+      alert(err?.error || 'Failed to update profile.');
     } finally {
       setSaving(false);
     }
@@ -148,7 +154,7 @@ const Profile = () => {
               <h1 className="profile-user-name">{formData.name || 'Candidate'}</h1>
               <div className="profile-user-meta">
                 <span className="profile-role-tag">
-                  <Briefcase size={12} /> {formData.role}
+                  <Briefcase size={12} /> {formData.target_job || 'Software Engineer'}
                 </span>
                 <span>{formData.email}</span>
               </div>
@@ -211,9 +217,9 @@ const Profile = () => {
                 <input
                   id="profile-role"
                   type="text"
-                  name="role"
+                  name="target_job"
                   className="field-input"
-                  value={formData.role}
+                  value={formData.target_job}
                   onChange={handleChange}
                   placeholder="e.g. Backend Software Engineer"
                 />
@@ -336,10 +342,10 @@ const Profile = () => {
               <div className="vault-actions-group">
                 <label className="btn-dash-primary" style={{ cursor: isUploading ? 'not-allowed' : 'pointer' }}>
                   <UploadCloud size={14} />
-                  {isUploading ? 'Uploading...' : resumeName ? 'Replace PDF' : 'Upload PDF'}
+                  {isUploading ? 'Uploading...' : resumeName ? 'Replace Resume' : 'Upload Resume'}
                   <input
                     type="file"
-                    accept=".pdf"
+                    accept=".pdf,.docx,.txt"
                     onChange={handleResumeUpload}
                     disabled={isUploading}
                     style={{ display: 'none' }}

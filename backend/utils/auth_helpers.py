@@ -9,9 +9,20 @@ from extensions import get_db, dict_cursor
 
 
 def _get_user_by_email(email: str) -> dict | None:
+    clean_email = str(email or "").strip().lower()
+    if not clean_email:
+        return None
     with get_db() as conn:
         with dict_cursor(conn) as cur:
-            cur.execute("SELECT * FROM users WHERE email = %s", (email,))
+            cur.execute(
+                """
+                SELECT * FROM users
+                WHERE email = %s OR LOWER(TRIM(email)) = LOWER(TRIM(%s))
+                ORDER BY (LOWER(TRIM(COALESCE(role, 'candidate'))) = 'admin') DESC, created_at ASC
+                LIMIT 1
+                """,
+                (clean_email, clean_email),
+            )
             row = cur.fetchone()
             return dict(row) if row else None
 
@@ -90,7 +101,7 @@ def admin_required(f):
             user = _get_user_by_email(data["email"].strip().lower())
             if not user:
                 return jsonify({"error": "User not found"}), 401
-            if user.get("role") != "admin":
+            if str(user.get("role") or "").strip().lower() != "admin":
                 return jsonify({"error": "Admin privileges required"}), 403
         except jwt.ExpiredSignatureError:
             return jsonify({"error": "Token expired"}), 401

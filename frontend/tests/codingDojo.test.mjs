@@ -49,7 +49,16 @@ async function loadCodingDojoModule() {
 
 const { extractCodingError, normalizeCodingResult, CodingResultsView } = await loadCodingDojoModule();
 
-test('extractCodingError surfaces 503, 400 validation, and network errors accurately', () => {
+test('extractCodingError surfaces 429, 504, 503 sandbox/AI, 400 validation, and network errors accurately', () => {
+  assert.equal(
+    extractCodingError({ status: 429, rate_limited: true, error: 'Code execution rate limit exceeded.' }),
+    'Code execution rate limit exceeded.'
+  );
+  assert.equal(
+    extractCodingError({ status: 504, execution_timeout: true, error: 'Code execution timed out.' }),
+    'Code execution timed out.'
+  );
+  assert.match(extractCodingError({ status: 503, sandbox_unavailable: true }), /sandbox.*unavailable/i);
   assert.equal(
     extractCodingError({ status: 503, ai_unavailable: true, error: 'AI code evaluation is temporarily unavailable.' }),
     'AI code evaluation is temporarily unavailable.'
@@ -65,7 +74,30 @@ test('extractCodingError surfaces 503, 400 validation, and network errors accura
   );
 });
 
-test('normalizeCodingResult maps suggestions and legacy improvements while preserving zero scores', () => {
+test('normalizeCodingResult maps execution fields and suggestions while preserving zero scores', () => {
+  const withExecution = normalizeCodingResult({
+    success: true,
+    execution_status: 'accepted',
+    passed_tests: 4,
+    total_tests: 4,
+    execution_time_s: 0.024,
+    compilation_error: null,
+    runtime_error: null,
+    timed_out: false,
+    test_results: [{ case: 1, hidden: false, passed: true, status: 'Accepted' }],
+    clarity_score: 0,
+    confidence_score: 0,
+    feedback: 'Passes all tests.',
+    suggestions: ['Handle empty input'],
+  });
+  assert.equal(withExecution.success, true);
+  assert.equal(withExecution.execution_status, 'accepted');
+  assert.equal(withExecution.passed_tests, 4);
+  assert.equal(withExecution.total_tests, 4);
+  assert.equal(withExecution.execution_time_s, 0.024);
+  assert.equal(withExecution.clarity_score, 0);
+  assert.equal(withExecution.confidence_score, 0);
+
   const withSuggestions = normalizeCodingResult({
     success: false,
     clarity_score: 0,
@@ -98,7 +130,54 @@ test('normalizeCodingResult maps suggestions and legacy improvements while prese
   assert.equal(boolScore.confidence_score, null);
 });
 
-test('CodingResultsView uses AI review wording (never live test execution) and renders zero scores and suggestions', () => {
+test('CodingResultsView renders Judge0 test execution results, compilation errors, and legacy AI review mode', () => {
+  const execPassHtml = renderToStaticMarkup(
+    React.createElement(CodingResultsView, {
+      submissionError: null,
+      result: normalizeCodingResult({
+        success: true,
+        execution_status: 'accepted',
+        passed_tests: 4,
+        total_tests: 4,
+        execution_time_s: 0.015,
+        test_results: [
+          { case: 1, hidden: false, passed: true, status: 'Accepted' },
+          { case: 2, hidden: true, passed: true, status: 'Accepted' },
+        ],
+        clarity_score: 9,
+        confidence_score: 8,
+        feedback: 'Clean O(N) solution.',
+        suggestions: ['Validate edge cases'],
+      }),
+    })
+  );
+  assert.match(execPassHtml, /All Tests Passed \(4\/4\)/);
+  assert.match(execPassHtml, /TEST_CASES/);
+  assert.match(execPassHtml, />4\/4</);
+  assert.match(execPassHtml, /0\.015s/);
+  assert.match(execPassHtml, /Case #1 \(Sample\): Accepted/);
+  assert.match(execPassHtml, /Case #2 \(Hidden\): Accepted/);
+
+  const ceFailHtml = renderToStaticMarkup(
+    React.createElement(CodingResultsView, {
+      submissionError: null,
+      result: normalizeCodingResult({
+        success: false,
+        execution_status: 'compilation_error',
+        passed_tests: 0,
+        total_tests: 4,
+        compilation_error: 'SyntaxError: invalid syntax',
+        execution_time_s: 0,
+        clarity_score: null,
+        confidence_score: null,
+        feedback: 'Unavailable',
+        suggestions: [],
+      }),
+    })
+  );
+  assert.match(ceFailHtml, /Compilation Error/);
+  assert.match(ceFailHtml, /SyntaxError: invalid syntax/);
+
   const passHtml = renderToStaticMarkup(
     React.createElement(CodingResultsView, {
       submissionError: null,

@@ -150,6 +150,22 @@ const ResumeResult = () => {
     : [];
   const interviewFocusAreas = normalizeStringList(results.interview_focus_areas);
 
+  const detMatch =
+    results.deterministic_match &&
+    typeof results.deterministic_match === 'object' &&
+    !Array.isArray(results.deterministic_match)
+      ? results.deterministic_match
+      : null;
+  const detAvailable = Boolean(detMatch?.available);
+  const detMatchPct = detAvailable ? parseStrictScore(detMatch?.match_percentage) : null;
+  const detMatched = normalizeStringList(detMatch?.matched_keywords);
+  const detMissing = normalizeStringList(detMatch?.missing_keywords);
+  const detResumeSkills = normalizeStringList(detMatch?.resume_skills);
+  const detTotal =
+    typeof detMatch?.jd_keyword_count === 'number' && Number.isFinite(detMatch.jd_keyword_count)
+      ? detMatch.jd_keyword_count
+      : detMatched.length + detMissing.length;
+
   return (
     <div className="resume-result-page">
       <div className="resume-result-container">
@@ -178,7 +194,7 @@ const ResumeResult = () => {
           <div style={{ display: 'flex', flexDirection: 'column', gap: '1.25rem' }}>
             <div className="score-overview-card">
               <span style={{ fontSize: '0.775rem', fontWeight: 600, textTransform: 'uppercase', color: '#8c8ca0', letterSpacing: '0.04em' }}>
-                Overall ATS Match
+                Overall ATS Score (AI Evaluation)
               </span>
 
               <div style={{ fontSize: '3.2rem', fontWeight: 800, color: '#ffffff', lineHeight: 1 }}>
@@ -190,14 +206,14 @@ const ResumeResult = () => {
               </div>
 
               <p style={{ fontSize: '0.8rem', color: '#7c7c90', margin: '0.25rem 0 0 0', lineHeight: 1.4 }}>
-                Calibrated against standard technical job requirements for {jobRole}.
+                AI-generated evaluation calibrated against requirements for {jobRole}.
               </p>
             </div>
 
             {/* Category Breakdown Progress Bars */}
             <div className="result-panel">
               <h3 className="result-panel-heading">
-                <Layers size={15} style={{ color: '#7c5cfc' }} /> Category Audit Breakdown
+                <Layers size={15} style={{ color: '#7c5cfc' }} /> AI Category Breakdown
               </h3>
 
               <div className="category-bars-list">
@@ -221,11 +237,68 @@ const ResumeResult = () => {
 
           {/* Details Column */}
           <div className="details-column">
+            {/* Deterministic JD Keyword Match */}
+            {detMatch && (
+              <div className="result-panel">
+                <h3 className="result-panel-heading">
+                  <Target size={15} style={{ color: '#36a3ff' }} /> Deterministic JD Keyword Match
+                </h3>
+                {detAvailable && detMatchPct !== null ? (
+                  <p style={{ fontSize: '0.875rem', color: '#d0d0e4', lineHeight: 1.5, margin: '0 0 0.75rem 0' }}>
+                    Exact Keyword Match Rate: <strong>{detMatchPct}%</strong> ({detMatched.length}/{detTotal} JD keywords matched)
+                  </p>
+                ) : (
+                  <p style={{ fontSize: '0.85rem', color: '#8c8ca0', lineHeight: 1.5, margin: '0 0 0.75rem 0' }}>
+                    No canonical technical keywords found in job description; deterministic match percentage unavailable.
+                  </p>
+                )}
+
+                {detMatched.length > 0 && (
+                  <div style={{ marginBottom: '0.75rem' }}>
+                    <div style={{ fontSize: '0.75rem', color: '#8c8ca0', marginBottom: '0.35rem', textTransform: 'uppercase' }}>
+                      Matched JD Keywords ({detMatched.length})
+                    </div>
+                    <div className="skills-tags-wrap">
+                      {detMatched.map((kw, idx) => (
+                        <span key={idx} className="skill-tag">{kw}</span>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
+                {detMissing.length > 0 && (
+                  <div style={{ marginBottom: '0.75rem' }}>
+                    <div style={{ fontSize: '0.75rem', color: '#8c8ca0', marginBottom: '0.35rem', textTransform: 'uppercase' }}>
+                      Missing JD Keywords ({detMissing.length})
+                    </div>
+                    <div className="skills-tags-wrap">
+                      {detMissing.map((kw, idx) => (
+                        <span key={idx} className="missing-tag">- {kw}</span>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
+                {detResumeSkills.length > 0 && (
+                  <div>
+                    <div style={{ fontSize: '0.75rem', color: '#8c8ca0', marginBottom: '0.35rem', textTransform: 'uppercase' }}>
+                      Verified Resume Skills (Deterministic Extract: {detResumeSkills.length})
+                    </div>
+                    <div className="skills-tags-wrap">
+                      {detResumeSkills.map((sk, idx) => (
+                        <span key={idx} className="skill-tag">{sk}</span>
+                      ))}
+                    </div>
+                  </div>
+                )}
+              </div>
+            )}
+
             {/* Executive Summary */}
             {summary && (
               <div className="result-panel">
                 <h3 className="result-panel-heading">
-                  <Zap size={15} className="result-panel-heading-icon" /> Brutally Honest Assessment Summary
+                  <Zap size={15} className="result-panel-heading-icon" /> AI Assessment Summary
                 </h3>
                 <p style={{ fontSize: '0.875rem', color: '#b4b4c8', lineHeight: 1.6, margin: 0 }}>
                   {summary}
@@ -237,7 +310,7 @@ const ResumeResult = () => {
             {skills.length > 0 && (
               <div className="result-panel">
                 <h3 className="result-panel-heading">
-                  <CheckCircle2 size={15} style={{ color: '#10b981' }} /> Verified Skills Detected ({skills.length})
+                  <CheckCircle2 size={15} style={{ color: '#10b981' }} /> AI Detected Skills ({skills.length})
                 </h3>
                 <div className="skills-tags-wrap">
                   {skills.map((skill, idx) => (
@@ -253,7 +326,7 @@ const ResumeResult = () => {
             {missingSkills.length > 0 && (
               <div className="result-panel">
                 <h3 className="result-panel-heading">
-                  <AlertTriangle size={15} style={{ color: '#f59e0b' }} /> Recommended Keywords to Add ({missingSkills.length})
+                  <AlertTriangle size={15} style={{ color: '#f59e0b' }} /> AI Recommended Keywords ({missingSkills.length})
                 </h3>
                 <div className="skills-tags-wrap">
                   {missingSkills.map((skill, idx) => (

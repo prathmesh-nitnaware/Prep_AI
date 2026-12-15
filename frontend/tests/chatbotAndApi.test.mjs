@@ -85,3 +85,60 @@ test('api.client propagates structured 503 ai_unavailable for chatbot calls', as
     api.client.defaults.adapter = origAdapter;
   }
 });
+
+
+test('api.getRecordingConfig hits /api/interview/recording-config and returns flag cleanly', async () => {
+  const origAdapter = api.client.defaults.adapter;
+  let requestedUrl = null;
+  api.client.defaults.adapter = async (config) => {
+    requestedUrl = config.url;
+    return {
+      data: { recordings_enabled: false, retention_days: 30 },
+      status: 200,
+      statusText: 'OK',
+      headers: {},
+      config,
+    };
+  };
+
+  try {
+    const out = await api.getRecordingConfig();
+    assert.equal(requestedUrl, '/api/interview/recording-config');
+    assert.equal(out.recordings_enabled, false);
+  } finally {
+    api.client.defaults.adapter = origAdapter;
+  }
+});
+
+test('api.client clears stored session tokens on 401 Unauthorized', async () => {
+  const origAdapter = api.client.defaults.adapter;
+  const origStorage = globalThis.localStorage;
+  const store = { token: 'stale-jwt', user: '{"email":"a@b.c"}' };
+  globalThis.localStorage = {
+    getItem: (k) => store[k] ?? null,
+    setItem: (k, v) => { store[k] = String(v); },
+    removeItem: (k) => { delete store[k]; },
+  };
+  api.client.defaults.adapter = async (config) => {
+    const err = new Error('Unauthorized');
+    err.config = config;
+    err.isAxiosError = true;
+    err.response = { status: 401, statusText: 'Unauthorized', headers: {}, config, data: { error: 'Token expired' } };
+    throw err;
+  };
+
+  try {
+    let caught = null;
+    try {
+      await api.getDashboard();
+    } catch (e) {
+      caught = e;
+    }
+    assert.equal(caught.status, 401);
+    assert.equal(store.token, undefined);
+    assert.equal(store.user, undefined);
+  } finally {
+    api.client.defaults.adapter = origAdapter;
+    globalThis.localStorage = origStorage;
+  }
+});
