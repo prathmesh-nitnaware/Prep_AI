@@ -467,7 +467,21 @@ def prod_app_env(monkeypatch):
                 "items_to_delete": [],
             }
         elif request_type == "CODING_EVALUATION":
-            payload = {"success": True, "clarity_score": 9, "confidence_score": 9, "feedback": "Optimal O(N) dictionary lookup.", "suggestions": []}
+            payload = {
+                "correctness_status": "likely_correct",
+                "logical_correctness": "Single-pass hash map lookup computes complement indices accurately.",
+                "potential_bugs": [],
+                "edge_cases": ["Empty input", "Duplicate elements"],
+                "time_complexity": "O(n)",
+                "space_complexity": "O(n)",
+                "code_quality": "Concise, readable variable naming.",
+                "clarity_score": 9,
+                "confidence_score": 9,
+                "uncertainty_note": "",
+                "feedback": "Optimal O(N) dictionary lookup.",
+                "suggestions": [],
+                "corrected_approach": "Current hash map approach is optimal.",
+            }
         elif request_type == "CHATBOT_ASSIST":
             payload = {"reply": "You can start a mock interview from the Interview Setup page."}
         else:
@@ -604,20 +618,18 @@ def test_full_end_to_end_12_journeys_and_security_regressions(prod_app_env, monk
     assert rep["questions_skipped"] == 1
     assert rep["overall_score"] == round(0.85 * rep["content_score"] + 0.15 * rep["delivery_score"])
 
-    # ── Journeys 8 & 9: Coding Dojo Judge0 + Leaderboard ──
-    monkeypatch.setenv("JUDGE0_API_URL", "http://localhost:2358")
-    monkeypatch.setattr(Config, "JUDGE0_API_URL", "http://localhost:2358")
-    monkeypatch.setattr(judge_mod.requests, "get", lambda url, **k: type("R", (), {"status_code": 200, "json": lambda self: [{"id": 71, "name": "Python (3.8.1)"}] if url.endswith("/languages") else {"status": {"id": 3, "description": "Accepted"}, "stdout": ["[0, 1]", "[1, 2]", "[0, 1]", "[2, 4]"][int(url[-1])], "time": "0.01"}})())
-    idx_seq = iter(["0", "1", "2", "3", "0", "1", "2", "3", "0", "1", "2", "3"])
-    monkeypatch.setattr(judge_mod.requests, "post", lambda *a, **k: type("R", (), {"status_code": 201, "json": lambda self: {"token": f"tok-{next(idx_seq)}"}})())
-
+    # ── Journeys 8 & 9: Coding Dojo Gemini AI Analysis + No Fabricated Leaderboard Rewards ──
+    monkeypatch.delenv("JUDGE0_API_URL", raising=False)
+    monkeypatch.setattr(Config, "JUDGE0_API_URL", "")
     challenges = client.get("/api/coding/challenges", headers=h_cand).get_json()
-    assert all("test_cases" not in c for c in challenges)
-    assert client.post("/api/coding/submit", headers=h_cand, json={"challenge_id": "dsa_1", "code": "def twoSum(n, t): return [0, 1]", "language": "python", "action": "run"}).status_code == 200
+    assert len(challenges) == 50
+    assert all("test_cases" not in c and c.get("analysis_available") is True for c in challenges)
+    analyze_resp = client.post("/api/coding/submit", headers=h_cand, json={"challenge_id": "dsa_1", "code": "def twoSum(n, t): return [0, 1]", "language": "python", "action": "analyze"})
+    assert analyze_resp.status_code == 200 and analyze_resp.get_json()["execution_performed"] is False
     assert len(store["coding_submissions"]) == 0
-    for _ in range(2):
-        assert client.post("/api/coding/submit", headers=h_cand, json={"challenge_id": "dsa_1", "code": "def twoSum(n, t): return [0, 1]", "language": "python", "action": "submit"}).status_code == 200
-    assert client.get("/api/coding/leaderboard", headers=h_cand).get_json() == [{"name": "Cand A", "challenges_solved": 1, "score": 500}]
+    sub_resp = client.post("/api/coding/submit", headers=h_cand, json={"challenge_id": "dsa_1", "code": "def twoSum(n, t): return [0, 1]", "language": "python", "action": "submit"})
+    assert sub_resp.status_code == 200 and sub_resp.get_json()["leaderboard_awarded"] is False
+    assert client.get("/api/coding/leaderboard", headers=h_cand).get_json() == []
 
     # ── Journey 10: Chatbot + Failure Propagation ──
     assert "Interview Setup" in client.post("/api/chatbot/ask", headers=h_cand, json={"message": "How do I start?"}).get_json()["reply"]

@@ -350,14 +350,29 @@ def validate_final_report(data: Any) -> Dict[str, Any]:
     }
 
 
+VALID_CODING_CORRECTNESS_STATUSES = ("likely_correct", "partially_correct", "incorrect", "uncertain")
+
+
 def validate_coding_evaluation(data: Any) -> Dict[str, Any]:
-    """Validates code submission evaluation strictly without fabricating passes or scores."""
+    """Validates static AI DSA code analysis strictly without fabricating execution results."""
     if not isinstance(data, dict) or not data:
         raise AIValidationError("Coding evaluation must be a non-empty JSON object.")
 
-    raw_success = data.get("success")
-    if not isinstance(raw_success, bool):
-        raise AIValidationError("Coding evaluation missing explicit boolean 'success' field.")
+    raw_status = data.get("correctness_status")
+    if raw_status is not None:
+        if not isinstance(raw_status, str) or raw_status.strip().lower() not in VALID_CODING_CORRECTNESS_STATUSES:
+            raise AIValidationError(
+                "Coding evaluation 'correctness_status' must be likely_correct, partially_correct, incorrect, or uncertain."
+            )
+        correctness_status = raw_status.strip().lower()
+    else:
+        raw_success = data.get("success")
+        if not isinstance(raw_success, bool):
+            raise AIValidationError("Coding evaluation missing valid 'correctness_status' or boolean 'success' field.")
+        correctness_status = "likely_correct" if raw_success else "incorrect"
+
+    if "success" in data and not isinstance(data.get("success"), bool):
+        raise AIValidationError("Coding evaluation 'success' must be a boolean when provided.")
 
     raw_clarity = data["clarity_score"] if "clarity_score" in data else data.get("clarity")
     clarity = _parse_strict_score(raw_clarity, 0, 10)
@@ -369,22 +384,68 @@ def validate_coding_evaluation(data: Any) -> Dict[str, Any]:
     if confidence is None:
         raise AIValidationError("Coding evaluation missing valid numeric confidence_score (0-10).")
 
-    raw_feedback = data.get("feedback")
+    raw_logical = data.get("logical_correctness") if data.get("logical_correctness") is not None else data.get("feedback")
+    if not isinstance(raw_logical, str) or not raw_logical.strip():
+        raise AIValidationError("Coding evaluation missing non-empty logical_correctness assessment.")
+    logical_correctness = raw_logical.strip()
+
+    raw_feedback = data.get("feedback") if data.get("feedback") is not None else logical_correctness
     if not isinstance(raw_feedback, str) or not raw_feedback.strip():
         raise AIValidationError("Coding evaluation missing non-empty feedback.")
     feedback = raw_feedback.strip()
 
+    for req_str_key in ("time_complexity", "space_complexity", "code_quality"):
+        val = data.get(req_str_key)
+        if not isinstance(val, str) or not val.strip():
+            raise AIValidationError(f"Coding evaluation missing non-empty '{req_str_key}'.")
+
+    time_complexity = str(data["time_complexity"]).strip()
+    space_complexity = str(data["space_complexity"]).strip()
+    code_quality = str(data["code_quality"]).strip()
+
+    for list_key in ("potential_bugs", "edge_cases", "suggestions", "improvements"):
+        val = data.get(list_key)
+        if val is not None and not isinstance(val, (list, str)):
+            raise AIValidationError(f"Coding evaluation '{list_key}' must be a list or string.")
+
+    potential_bugs = ensure_list_of_strings(data.get("potential_bugs"))
+    edge_cases = ensure_list_of_strings(data.get("edge_cases"))
     raw_suggestions = data.get("suggestions") if data.get("suggestions") is not None else data.get("improvements")
-    if raw_suggestions is not None and not isinstance(raw_suggestions, (list, str)):
-        raise AIValidationError("Coding evaluation 'suggestions' must be a list or string.")
     suggestions = ensure_list_of_strings(raw_suggestions)
 
+    raw_corrected = data.get("corrected_approach")
+    if raw_corrected is not None and not isinstance(raw_corrected, str):
+        raise AIValidationError("Coding evaluation 'corrected_approach' must be a string.")
+    corrected_approach = str(raw_corrected or "").strip()
+
+    raw_uncertainty = data.get("uncertainty_note")
+    if raw_uncertainty is not None and not isinstance(raw_uncertainty, str):
+        raise AIValidationError("Coding evaluation 'uncertainty_note' must be a string.")
+    uncertainty_note = str(raw_uncertainty or "").strip()
+
+    is_uncertain = (
+        correctness_status == "uncertain"
+        or confidence <= 5
+        or bool(uncertainty_note)
+    )
+    if is_uncertain and not uncertainty_note:
+        uncertainty_note = "Static analysis confidence is limited; edge cases or runtime semantics could not be verified without execution."
+
     return {
-        "success": raw_success,
+        "correctness_status": correctness_status,
+        "logical_correctness": logical_correctness,
+        "potential_bugs": potential_bugs,
+        "edge_cases": edge_cases,
+        "time_complexity": time_complexity,
+        "space_complexity": space_complexity,
+        "code_quality": code_quality,
         "clarity_score": clarity,
         "confidence_score": confidence,
+        "is_uncertain": is_uncertain,
+        "uncertainty_note": uncertainty_note,
         "feedback": feedback,
         "suggestions": suggestions,
+        "corrected_approach": corrected_approach,
     }
 
 
