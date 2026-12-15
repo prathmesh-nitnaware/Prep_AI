@@ -650,3 +650,152 @@ CHALLENGES = [
         "sample_output": "\"wertf\""
     }
 ]
+
+
+VERIFIED_CHALLENGE_SPECS = {
+    "dsa_1": {
+        "function_name": "twoSum",
+        "test_cases": [
+            {"input": "[2, 7, 11, 15]\n9", "expected_output": "[0, 1]", "is_sample": True},
+            {"input": "[3, 2, 4]\n6", "expected_output": "[1, 2]", "is_sample": False},
+            {"input": "[3, 3]\n6", "expected_output": "[0, 1]", "is_sample": False},
+            {"input": "[-1, -2, -3, -4, -5]\n-8", "expected_output": "[2, 4]", "is_sample": False},
+        ],
+    },
+    "dsa_3": {
+        "function_name": "isPalindrome",
+        "test_cases": [
+            {"input": "\"A man, a plan, a canal: Panama\"", "expected_output": "true", "is_sample": True},
+            {"input": "\"race a car\"", "expected_output": "false", "is_sample": False},
+            {"input": "\" \"", "expected_output": "true", "is_sample": False},
+            {"input": "\"0P\"", "expected_output": "false", "is_sample": False},
+        ],
+    },
+    "dsa_4": {
+        "function_name": "isAnagram",
+        "test_cases": [
+            {"input": "\"anagram\"\n\"nagaram\"", "expected_output": "true", "is_sample": True},
+            {"input": "\"rat\"\n\"car\"", "expected_output": "false", "is_sample": False},
+            {"input": "\"\"\n\"\"", "expected_output": "true", "is_sample": False},
+            {"input": "\"ab\"\n\"a\"", "expected_output": "false", "is_sample": False},
+        ],
+    },
+    "dsa_5": {
+        "function_name": "containsDuplicate",
+        "test_cases": [
+            {"input": "[1, 2, 3, 1]", "expected_output": "true", "is_sample": True},
+            {"input": "[1, 2, 3, 4]", "expected_output": "false", "is_sample": False},
+            {"input": "[]", "expected_output": "false", "is_sample": False},
+            {"input": "[1, 1, 1, 3, 3, 4, 3, 2, 4, 2]", "expected_output": "true", "is_sample": False},
+        ],
+    },
+    "dsa_6": {
+        "function_name": "maxSubArray",
+        "test_cases": [
+            {"input": "[-2, 1, -3, 4, -1, 2, 1, -5, 4]", "expected_output": "6", "is_sample": True},
+            {"input": "[1]", "expected_output": "1", "is_sample": False},
+            {"input": "[5, 4, -1, 7, 8]", "expected_output": "23", "is_sample": False},
+            {"input": "[-3, -1, -2]", "expected_output": "-1", "is_sample": False},
+        ],
+    },
+    "dsa_8": {
+        "function_name": "climbStairs",
+        "test_cases": [
+            {"input": "2", "expected_output": "2", "is_sample": True},
+            {"input": "3", "expected_output": "3", "is_sample": False},
+            {"input": "1", "expected_output": "1", "is_sample": False},
+            {"input": "10", "expected_output": "89", "is_sample": False},
+        ],
+    },
+    "dsa_9": {
+        "function_name": "missingNumber",
+        "test_cases": [
+            {"input": "[3, 0, 1]", "expected_output": "2", "is_sample": True},
+            {"input": "[0, 1]", "expected_output": "2", "is_sample": False},
+            {"input": "[9, 6, 4, 2, 3, 5, 7, 0, 1]", "expected_output": "8", "is_sample": False},
+            {"input": "[1]", "expected_output": "0", "is_sample": False},
+        ],
+    },
+    "dsa_10": {
+        "function_name": "search",
+        "test_cases": [
+            {"input": "[-1, 0, 3, 5, 9, 12]\n9", "expected_output": "4", "is_sample": True},
+            {"input": "[-1, 0, 3, 5, 9, 12]\n2", "expected_output": "-1", "is_sample": False},
+            {"input": "[5]\n5", "expected_output": "0", "is_sample": False},
+            {"input": "[]\n1", "expected_output": "-1", "is_sample": False},
+        ],
+    },
+    "dsa_22": {
+        "function_name": "lengthOfLongestSubstring",
+        "test_cases": [
+            {"input": "\"abcabcbb\"", "expected_output": "3", "is_sample": True},
+            {"input": "\"bbbbb\"", "expected_output": "1", "is_sample": False},
+            {"input": "\"pwwkew\"", "expected_output": "3", "is_sample": False},
+            {"input": "\"\"", "expected_output": "0", "is_sample": False},
+        ],
+    },
+    "dsa_23": {
+        "function_name": "maxArea",
+        "test_cases": [
+            {"input": "[1, 8, 6, 2, 5, 4, 8, 3, 7]", "expected_output": "49", "is_sample": True},
+            {"input": "[1, 1]", "expected_output": "1", "is_sample": False},
+            {"input": "[4, 3, 2, 1, 4]", "expected_output": "16", "is_sample": False},
+            {"input": "[1, 2, 1]", "expected_output": "2", "is_sample": False},
+        ],
+    },
+    "dsa_27": {
+        "function_name": "coinChange",
+        "test_cases": [
+            {"input": "[1, 2, 5]\n11", "expected_output": "3", "is_sample": True},
+            {"input": "[2]\n3", "expected_output": "-1", "is_sample": False},
+            {"input": "[1]\n0", "expected_output": "0", "is_sample": False},
+            {"input": "[1, 3, 4]\n6", "expected_output": "2", "is_sample": False},
+        ],
+    },
+    "dsa_28": {
+        "function_name": "lengthOfLIS",
+        "test_cases": [
+            {"input": "[10, 9, 2, 5, 3, 7, 101, 18]", "expected_output": "4", "is_sample": True},
+            {"input": "[0, 1, 0, 3, 2, 3]", "expected_output": "4", "is_sample": False},
+            {"input": "[7, 7, 7, 7]", "expected_output": "1", "is_sample": False},
+            {"input": "[1]", "expected_output": "1", "is_sample": False},
+        ],
+    },
+    "dsa_43": {
+        "function_name": "trap",
+        "test_cases": [
+            {"input": "[0, 1, 0, 2, 1, 0, 1, 3, 2, 1, 2, 1]", "expected_output": "6", "is_sample": True},
+            {"input": "[4, 2, 0, 3, 2, 5]", "expected_output": "9", "is_sample": False},
+            {"input": "[]", "expected_output": "0", "is_sample": False},
+            {"input": "[3, 0, 2]", "expected_output": "2", "is_sample": False},
+        ],
+    },
+    "dsa_47": {
+        "function_name": "longestValidParentheses",
+        "test_cases": [
+            {"input": "\")()())\"", "expected_output": "4", "is_sample": True},
+            {"input": "\"(()\"", "expected_output": "2", "is_sample": False},
+            {"input": "\"\"", "expected_output": "0", "is_sample": False},
+            {"input": "\"()(())\"", "expected_output": "6", "is_sample": False},
+        ],
+    },
+    "dsa_48": {
+        "function_name": "minDistance",
+        "test_cases": [
+            {"input": "\"horse\"\n\"ros\"", "expected_output": "3", "is_sample": True},
+            {"input": "\"intention\"\n\"execution\"", "expected_output": "5", "is_sample": False},
+            {"input": "\"\"\n\"abc\"", "expected_output": "3", "is_sample": False},
+            {"input": "\"abc\"\n\"abc\"", "expected_output": "0", "is_sample": False},
+        ],
+    },
+}
+
+for _ch in CHALLENGES:
+    _spec = VERIFIED_CHALLENGE_SPECS.get(_ch["id"])
+    if _spec:
+        _ch["function_name"] = _spec["function_name"]
+        _ch["test_cases"] = _spec["test_cases"]
+        _ch["execution_available"] = True
+    else:
+        _ch["test_cases"] = []
+        _ch["execution_available"] = False

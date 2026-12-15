@@ -42,9 +42,10 @@ class InMemoryRateLimiterBackend(RateLimiterBackend):
     Thread-safe via internal lock.
     """
 
-    def __init__(self, capacity: int = 60, refill_rate: float = 15.0):
+    def __init__(self, capacity: int = 60, refill_rate: float = 15.0, max_keys: int = 10000):
         self._capacity = capacity
         self._refill_rate = refill_rate
+        self._max_keys = max_keys
         self._buckets: Dict[str, Dict[str, Any]] = defaultdict(self._new_bucket)
         self._lock = threading.Lock()
 
@@ -60,8 +61,23 @@ class InMemoryRateLimiterBackend(RateLimiterBackend):
         )
         bucket["last_refill"] = now
 
+    def _prune_if_needed(self) -> None:
+        if len(self._buckets) <= self._max_keys:
+            return
+        now = time.monotonic()
+        stale = [
+            k for k, b in self._buckets.items()
+            if (now - b["last_refill"]) > 300 and b["tokens"] >= float(self._capacity) * 0.99
+        ]
+        for k in stale:
+            del self._buckets[k]
+        while len(self._buckets) > self._max_keys:
+            oldest_key = next(iter(self._buckets))
+            del self._buckets[oldest_key]
+
     def is_allowed(self, key: str) -> bool:
         with self._lock:
+            self._prune_if_needed()
             bucket = self._buckets[key]
             self._refill(bucket)
             if bucket["tokens"] >= 1.0:
@@ -147,18 +163,29 @@ class RedisRateLimiterBackend(RateLimiterBackend):
         }
 
 
-def create_rate_limiter_backend() -> RateLimiterBackend:
+def create_rate_limiter_backend(
+    capacity_env: str = "RATE_LIMIT_CAPACITY",
+    refill_env: str = "RATE_LIMIT_REFILL_RATE",
+    default_capacity: str = "60",
+    default_refill: str = "15.0",
+) -> RateLimiterBackend:
     """Factory to instantiate the configured rate limiter backend."""
     backend_type = os.getenv("RATE_LIMIT_BACKEND", "memory").lower().strip()
     redis_url = os.getenv("REDIS_URL")
 
-    capacity = int(os.getenv("RATE_LIMIT_CAPACITY", "60"))
-    refill_rate = float(os.getenv("RATE_LIMIT_REFILL_RATE", "15.0"))
+    capacity = int(os.getenv(capacity_env, default_capacity))
+    refill_rate = float(os.getenv(refill_env, default_refill))
 
     if backend_type == "redis" and redis_url:
         return RedisRateLimiterBackend(redis_url, capacity, refill_rate)
     return InMemoryRateLimiterBackend(capacity, refill_rate)
 
 
-# Singleton rate limiter backend instance
+# Singleton rate limiter backend instances
 default_rate_limiter = create_rate_limiter_backend()
+default_auth_rate_limiter = create_rate_limiter_backend(
+    capacity_env="AUTH_RATE_LIMIT_CAPACITY",
+    refill_env="AUTH_RATE_LIMIT_REFILL_RATE",
+    default_capacity="10",
+    default_refill="0.2",
+)

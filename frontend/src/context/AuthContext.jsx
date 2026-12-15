@@ -116,15 +116,23 @@ export const AuthProvider = ({ children }) => {
   const loginWithGoogle = async (googlePayload) => {
     setSubmitting(true);
     try {
+      const safePayload = {
+        credential: googlePayload?.credential || googlePayload?.id_token,
+      };
       const response = await fetch(`${API_URL}/api/auth/google`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(googlePayload)
+        body: JSON.stringify(safePayload)
       });
 
       const data = await response.json();
 
       if (response.ok) {
+        const assignedRole = String(data?.user?.role || '').trim().toLowerCase();
+        if (assignedRole !== 'candidate') {
+          setSubmitting(false);
+          return { success: false, message: "Google Sign-In is restricted to candidate accounts." };
+        }
         setUser(data.user);
         localStorage.setItem('user', JSON.stringify(data.user));
         localStorage.setItem('token', data.token);

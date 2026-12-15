@@ -81,7 +81,7 @@ Upon completing Stage 5, click **"Finish & View Audit"** to open your comprehens
 ## 3. Frequently Asked Questions (FAQ)
 
 **Q: Are my webcam video or microphone audio recorded and stored?**  
-**A:** No. All computer vision and audio analytics are processed 100% locally inside your browser. No video frames or audio recordings are uploaded or saved to any server.
+**A:** Camera framing metrics and voice analytics (WPM, filler words, pauses) are computed locally inside your browser and raw frames/audio telemetry are never uploaded. Optional interview video/audio recording (`.webm`) is **disabled by default** and is only uploaded if you explicitly opt in with recording consent; recordings are accessible only by your account, retained for up to `30` days (`RECORDING_RETENTION_DAYS`) with physical cleanup on expiry, and can be deleted anytime from your report or by deleting the interview session.
 
 **Q: What if my webcam is broken or I don't have microphone permissions?**  
 **A:** You can type all your answers in the transcript box. The system automatically marks camera/voice as offline and evaluates your technical score purely on your answer content.

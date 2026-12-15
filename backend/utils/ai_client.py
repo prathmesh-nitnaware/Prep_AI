@@ -1,19 +1,23 @@
-import ollama
+"""
+Deprecated Ollama helper wrapper — configured from Config with explicit timeout and no fake fallbacks.
+"""
 import json
+import ollama
+from config import Config
+from services.ai.exceptions import AIServiceError
 
-# Define the model name here so other files (like resume_score.py) can import it
-MODEL_NAME = "llama3:8b" 
+MODEL_NAME = Config.OLLAMA_MODEL
+
 
 def generate_question(role, experience, focus, resume):
-    # Refining the prompt to force JSON and prevent "yapping" from the AI
     prompt = f"""
     You are a professional technical interviewer.
     Role: {role}
     Experience Level: {experience}
     Focus Area: {focus}
-    Candidate Resume Context: {resume[:500]}
+    Candidate Resume Context: {str(resume or '')[:500]}
 
-    Return ONLY a valid JSON object. Do not include any introductory text or markdown formatting.
+    Return ONLY a valid JSON object.
     Structure:
     {{
     "title": "Question Title",
@@ -22,49 +26,32 @@ def generate_question(role, experience, focus, resume):
     "output_format": "text or code"
     }}
     """
-
+    client = ollama.Client(host=Config.OLLAMA_HOST, timeout=30.0)
     try:
-        response = ollama.chat(
+        response = client.chat(
             model=MODEL_NAME,
-            messages=[
-                {
-                    "role": "user",
-                    "content": prompt
-                }
-            ],
-            options={
-                "temperature": 0.7, # Adds a bit of variety to questions
-            }
+            messages=[{"role": "user", "content": prompt}],
+            options={"temperature": 0.2},
         )
-
         content = response["message"]["content"]
-
-        # Extract JSON from potential markdown backticks
         start = content.find("{")
         end = content.rfind("}")
-
-        if start == -1 or end == -1:
-            raise Exception("No JSON object found in response")
-
-        json_str = content[start:end+1]
-        return json.loads(json_str)
-
+        if start == -1 or end == -1 or end < start:
+            raise AIServiceError("Invalid JSON object returned by Ollama.")
+        return json.loads(content[start:end + 1])
+    except AIServiceError:
+        raise
     except Exception as e:
-        print(f"OLLAMA FAILURE on model {MODEL_NAME}:", str(e))
-        # Robust fallback so the frontend doesn't crash
-        return {
-            "title": "Technical Introduction",
-            "description": f"Based on your interest in {focus}, describe a challenging project you've worked on recently.",
-            "input_format": "text",
-            "output_format": "text"
-        }
+        raise AIServiceError(f"Ollama question generation unavailable ({type(e).__name__})") from e
 
-# Adding a generic client wrapper if you want to use it like a class elsewhere
+
 class AIClient:
     def __init__(self):
         self.model = MODEL_NAME
-    
+        self.client = ollama.Client(host=Config.OLLAMA_HOST, timeout=30.0)
+
     def chat(self, messages):
-        return ollama.chat(model=self.model, messages=messages)
+        return self.client.chat(model=self.model, messages=messages)
+
 
 client = AIClient()

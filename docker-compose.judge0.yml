@@ -1,0 +1,115 @@
+# ==============================================================================
+# Self-Hosted Judge0 CE v1.13.1 Stack (Docker Compose)
+# ==============================================================================
+# Standalone startup:
+#   1. Copy judge0/judge0.conf.example -> judge0/judge0.conf and set DB/Redis passwords
+#   2. docker compose -f docker-compose.judge0.yml --env-file judge0/judge0.conf up -d
+#
+# Combined with PrepAI stack:
+#   docker compose -f docker-compose.yml -f docker-compose.judge0.yml --env-file judge0/judge0.conf up -d
+#
+# Note: Judge0's internal postgres & redis instances are strictly isolated on `judge0_internal`
+# for Judge0's submission queue. PrepAI backend continues using Neon PostgreSQL + in-memory rate limits.
+# ==============================================================================
+
+x-judge0-common: &judge0-common
+  image: judge0/judge0:1.13.1
+  env_file:
+    - ./judge0/judge0.conf
+  volumes:
+    - ./judge0/judge0.conf:/judge0.conf:ro
+  restart: unless-stopped
+  privileged: true
+
+services:
+  judge0-db:
+    image: postgres:16.2-alpine
+    container_name: prepai_judge0_db
+    env_file:
+      - ./judge0/judge0.conf
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-judge0}
+      POSTGRES_USER: ${POSTGRES_USER:-judge0}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in judge0/judge0.conf}
+    volumes:
+      - judge0_postgres_data:/var/lib/postgresql/data
+    networks:
+      - judge0_internal
+    restart: unless-stopped
+    mem_limit: 512m
+    cpus: 1.0
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-judge0} -d ${POSTGRES_DB:-judge0}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+
+  judge0-redis:
+    image: redis:7.2.4-alpine
+    container_name: prepai_judge0_redis
+    env_file:
+      - ./judge0/judge0.conf
+    command: ["sh", "-c", "exec redis-server --appendonly yes --requirepass \"$$REDIS_PASSWORD\""]
+    volumes:
+      - judge0_redis_data:/data
+    networks:
+      - judge0_internal
+    restart: unless-stopped
+    mem_limit: 256m
+    cpus: 0.5
+    healthcheck:
+      test: ["CMD-SHELL", "redis-cli -a \"$$REDIS_PASSWORD\" ping | grep -q PONG"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 5s
+
+  judge0-server:
+    <<: *judge0-common
+    container_name: prepai_judge0_server
+    # Bind strictly to localhost so Judge0 is not directly exposed on public interfaces
+    ports:
+      - "127.0.0.1:2358:2358"
+    depends_on:
+      judge0-db:
+        condition: service_healthy
+      judge0-redis:
+        condition: service_healthy
+    networks:
+      - judge0_internal
+      - prepai_net
+    mem_limit: 1536m
+    cpus: 2.0
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://127.0.0.1:2358/languages >/dev/null || exit 1"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 25s
+
+  judge0-worker:
+    <<: *judge0-common
+    container_name: prepai_judge0_worker
+    command: ["./scripts/workers"]
+    depends_on:
+      judge0-db:
+        condition: service_healthy
+      judge0-redis:
+        condition: service_healthy
+    # Worker stays strictly on the internal network (no outbound internet access)
+    networks:
+      - judge0_internal
+    mem_limit: 2048m
+    cpus: 2.0
+
+volumes:
+  judge0_postgres_data:
+  judge0_redis_data:
+
+networks:
+  judge0_internal:
+    driver: bridge
+    internal: true
+  prepai_net:
+    driver: bridge

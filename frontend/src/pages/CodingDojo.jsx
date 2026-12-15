@@ -32,6 +32,221 @@ const SUPPORTED_LANGUAGES = {
   cpp: 'C++'
 };
 
+export const extractCodingError = (err) => {
+  const payload = err?.response?.data && typeof err.response.data === 'object' ? err.response.data : err;
+  const status = err?.response?.status ?? payload?.status ?? null;
+  const backendError =
+    (typeof payload?.error === 'string' && payload.error.trim()) ||
+    (typeof payload?.message === 'string' && payload.message.trim()) ||
+    '';
+
+  if (status === 429 || payload?.rate_limited === true) {
+    return backendError || 'Code execution rate limit exceeded. Please wait and try again.';
+  }
+  if (status === 504 || payload?.execution_timeout === true) {
+    return backendError || 'Code execution timed out waiting for sandbox results. Please try again.';
+  }
+  if (payload?.sandbox_unavailable === true) {
+    return backendError || 'Code execution sandbox is temporarily unavailable. Please try again shortly.';
+  }
+  if (payload?.ai_unavailable === true || status === 503) {
+    return backendError || 'AI code evaluation is temporarily unavailable. Please try again shortly.';
+  }
+  if (payload?.networkError || (!status && !err?.response)) {
+    return backendError && backendError !== 'Server error'
+      ? `Network error: ${backendError}. Please verify backend connectivity.`
+      : 'Unable to reach the server. Please check your connection and try again.';
+  }
+  if (backendError) {
+    return backendError;
+  }
+  return 'Code evaluation failed. Please review your submission and try again.';
+};
+
+const parseMetricScore = (val) => {
+  if (val === null || val === undefined || typeof val === 'boolean') return null;
+  if (typeof val === 'number') {
+    return Number.isFinite(val) ? Math.max(0, Math.min(10, Math.round(val))) : null;
+  }
+  if (typeof val === 'string' && val.trim()) {
+    const parsed = Number(val.trim());
+    return Number.isFinite(parsed) ? Math.max(0, Math.min(10, Math.round(parsed))) : null;
+  }
+  return null;
+};
+
+const parseNonNegativeInt = (val) => {
+  if (val === null || val === undefined || typeof val === 'boolean') return null;
+  const num = Number(val);
+  return Number.isInteger(num) && num >= 0 ? num : null;
+};
+
+const parseNonNegativeFloat = (val) => {
+  if (val === null || val === undefined || typeof val === 'boolean') return null;
+  const num = Number(val);
+  return Number.isFinite(num) && num >= 0 ? num : null;
+};
+
+export const normalizeCodingResult = (raw) => {
+  if (!raw || typeof raw !== 'object') return null;
+  const rawList = Array.isArray(raw.suggestions)
+    ? raw.suggestions
+    : (Array.isArray(raw.improvements) ? raw.improvements : []);
+  const suggestions = rawList
+    .filter((item) => typeof item === 'string' || typeof item === 'number')
+    .map((item) => String(item).trim())
+    .filter(Boolean);
+
+  return {
+    success: Boolean(raw.success),
+    execution_status: typeof raw.execution_status === 'string' ? raw.execution_status : null,
+    passed_tests: parseNonNegativeInt(raw.passed_tests),
+    total_tests: parseNonNegativeInt(raw.total_tests),
+    compilation_error: typeof raw.compilation_error === 'string' && raw.compilation_error.trim() ? raw.compilation_error : null,
+    runtime_error: typeof raw.runtime_error === 'string' && raw.runtime_error.trim() ? raw.runtime_error : null,
+    timed_out: Boolean(raw.timed_out),
+    execution_time_s: parseNonNegativeFloat(raw.execution_time_s),
+    memory_kb: parseNonNegativeInt(raw.memory_kb),
+    test_results: Array.isArray(raw.test_results) ? raw.test_results : [],
+    ai_feedback_available: raw.ai_feedback_available !== undefined
+      ? Boolean(raw.ai_feedback_available)
+      : Boolean(typeof raw.feedback === 'string' && raw.feedback.trim()),
+    clarity_score: parseMetricScore(raw.clarity_score ?? raw.clarity),
+    confidence_score: parseMetricScore(raw.confidence_score ?? raw.confidence),
+    feedback: typeof raw.feedback === 'string' ? raw.feedback.trim() : '',
+    suggestions,
+  };
+};
+
+export const CodingResultsView = ({ result, submissionError }) => {
+  if (submissionError) {
+    return (
+      <div className="results-view fade-in">
+        <div className="status-banner failure">
+          <RotateCcw size={28}/>
+          <div>
+            <h3>Evaluation Unavailable</h3>
+            <p>{submissionError}</p>
+          </div>
+        </div>
+      </div>
+    );
+  }
+  if (!result) return null;
+
+  const hasExecution = result.total_tests !== null || result.execution_status !== null;
+  let bannerTitle = result.success ? 'AI Review Passed' : 'Revision Suggested';
+  let bannerDetail = result.success
+    ? 'Static AI logic review passed (no live runtime test execution occurred).'
+    : 'Static AI review identified potential logic or edge-case issues.';
+
+  if (hasExecution) {
+    const passed = result.passed_tests ?? 0;
+    const total = result.total_tests ?? 0;
+    if (result.success) {
+      bannerTitle = `All Tests Passed (${passed}/${total})`;
+      bannerDetail = 'Verified against hosted Judge0 test cases.';
+    } else if (result.execution_status === 'compilation_error') {
+      bannerTitle = 'Compilation Error';
+      bannerDetail = 'Your code failed to compile in the Judge0 sandbox.';
+    } else if (result.execution_status === 'time_limit_exceeded' || result.timed_out) {
+      bannerTitle = 'Time Limit Exceeded';
+      bannerDetail = `Passed ${passed}/${total} test cases before exceeding execution time limits.`;
+    } else if (result.execution_status === 'runtime_error') {
+      bannerTitle = 'Runtime Error';
+      bannerDetail = `Passed ${passed}/${total} test cases; execution terminated with a runtime error.`;
+    } else {
+      bannerTitle = `Tests Failed (${passed}/${total})`;
+      bannerDetail = 'One or more test cases produced unexpected output.';
+    }
+  }
+
+  return (
+    <div className="results-view fade-in">
+      <div className={`status-banner ${result.success ? 'success' : 'failure'}`}>
+        {result.success ? <CheckCircle size={28}/> : <RotateCcw size={28}/>}
+        <div>
+          <h3>{bannerTitle}</h3>
+          <p>{bannerDetail}</p>
+        </div>
+      </div>
+
+      <div className="metrics-grid">
+        {hasExecution && (
+          <>
+            <div className="metric-card">
+              <span className="m-label">TEST_CASES</span>
+              <span className="m-val">
+                {result.passed_tests !== null && result.total_tests !== null
+                  ? `${result.passed_tests}/${result.total_tests}`
+                  : 'N/A'}
+              </span>
+            </div>
+            <div className="metric-card">
+              <span className="m-label">EXECUTION_TIME</span>
+              <span className="m-val">
+                {result.execution_time_s !== null ? `${result.execution_time_s.toFixed(3)}s` : 'N/A'}
+              </span>
+            </div>
+          </>
+        )}
+         <div className="metric-card">
+            <span className="m-label">LOGIC_SCORE</span>
+            <span className="m-val">{result.clarity_score !== null ? `${result.clarity_score}/10` : 'N/A'}</span>
+         </div>
+         <div className="metric-card">
+            <span className="m-label">EFFICIENCY</span>
+            <span className="m-val">{result.confidence_score !== null ? `${result.confidence_score}/10` : 'N/A'}</span>
+         </div>
+      </div>
+
+      {result.compilation_error && (
+        <div className="example-box">
+          <h4>COMPILATION ERROR</h4>
+          <pre>{result.compilation_error}</pre>
+        </div>
+      )}
+
+      {result.runtime_error && (
+        <div className="example-box">
+          <h4>RUNTIME ERROR</h4>
+          <pre>{result.runtime_error}</pre>
+        </div>
+      )}
+
+      {result.test_results.length > 0 && (
+        <div className="improvements-list">
+          <h4>TEST CASE RESULTS</h4>
+          {result.test_results.map((tc, i) => (
+            <div key={i} className="imp-item">
+              <CheckCircle size={14} className={tc.passed ? 'text-green-400' : 'text-red-400'} />
+              <span>
+                Case #{tc.case ?? i + 1} ({tc.hidden ? 'Hidden' : 'Sample'}): {tc.status || (tc.passed ? 'Passed' : 'Failed')}
+              </span>
+            </div>
+          ))}
+        </div>
+      )}
+
+      <div className="improvements-list">
+        <h4>SUGGESTED OPTIMIZATIONS (ADVISORY AI)</h4>
+        {result.suggestions.length > 0 ? (
+          result.suggestions.map((imp, i) => (
+            <div key={i} className="imp-item">
+               <Zap size={14} className="text-indigo"/>
+               <span>{imp}</span>
+            </div>
+          ))
+        ) : (
+          <div className="imp-item">
+            <span>No additional optimizations suggested.</span>
+          </div>
+        )}
+      </div>
+    </div>
+  );
+};
+
 const getBoilerplate = (lang, challenge) => {
   if (!challenge) return '';
   if (lang === 'python') return challenge.starter_code;
@@ -52,6 +267,7 @@ const CodingDojo = () => {
   const [submitting, setSubmitting] = useState(false);
   const [actionType, setActionType] = useState(null);
   const [result, setResult] = useState(null);
+  const [submissionError, setSubmissionError] = useState(null);
   const [activeTab, setActiveTab] = useState('description');
 
   const [searchQuery, setSearchQuery] = useState('');
@@ -74,7 +290,7 @@ const CodingDojo = () => {
   };
 
   useEffect(() => {
-    if (showLeaderboard && leaderboardData.length === 0) {
+    if (showLeaderboard) {
       fetchLeaderboard();
     }
   }, [showLeaderboard]);
@@ -108,11 +324,20 @@ const CodingDojo = () => {
     setCode(getBoilerplate(language, challenge));
     setView('solver');
     setResult(null);
+    setSubmissionError(null);
+    setActiveTab('description');
   };
 
   const handleExecute = async (action) => {
+    if (!code || !code.trim()) {
+      setSubmissionError('Please write some code before running an evaluation.');
+      setActiveTab('results');
+      return;
+    }
+
     setSubmitting(true);
     setActionType(action);
+    setSubmissionError(null);
     try {
       const res = await api.client.post("/api/coding/submit", {
         challenge_id: selectedChallenge.id,
@@ -120,10 +345,16 @@ const CodingDojo = () => {
         language: language,
         action: action
       });
-      setResult(res.data);
+      const normalized = normalizeCodingResult(res.data);
+      setResult(normalized);
       setActiveTab('results');
+      if (action === 'submit' && normalized?.success) {
+        fetchLeaderboard();
+      }
     } catch (err) {
-      alert("Evaluation failed. Is the server running?");
+      setSubmissionError(extractCodingError(err));
+      setResult(null);
+      setActiveTab('results');
     } finally {
       setSubmitting(false);
       setActionType(null);
@@ -295,7 +526,7 @@ const CodingDojo = () => {
               className="btn btn-secondary" 
               style={{ padding: 'var(--space-2) var(--space-4)', fontSize: 'var(--text-small)' }}
               onClick={() => handleExecute('run')} 
-              disabled={submitting}
+              disabled={submitting || selectedChallenge.execution_available === false}
            >
               {submitting && actionType === 'run' ? <Loader2 size={16} className="spin"/> : <Terminal size={16}/>}
               {submitting && actionType === 'run' ? "CHECKING..." : "RUN CODE"}
@@ -304,7 +535,7 @@ const CodingDojo = () => {
               className="btn btn-primary" 
               style={{ padding: 'var(--space-2) var(--space-4)', fontSize: 'var(--text-small)' }}
               onClick={() => handleExecute('submit')} 
-              disabled={submitting}
+              disabled={submitting || selectedChallenge.execution_available === false}
            >
               {submitting && actionType === 'submit' ? <Loader2 size={16} className="spin"/> : <Play size={16}/>}
               {submitting && actionType === 'submit' ? "SUBMITTING..." : "SUBMIT"}
@@ -325,7 +556,7 @@ const CodingDojo = () => {
             <button 
               className={activeTab === 'results' ? 'active' : ''} 
               onClick={() => setActiveTab('results')}
-              disabled={!result}
+              disabled={!result && !submissionError}
             >
               <CheckCircle size={14}/> RESULTS
             </button>
@@ -342,6 +573,12 @@ const CodingDojo = () => {
             {activeTab === 'description' && (
               <div className="description-view fade-in">
                 <h2>{selectedIndex}. {selectedChallenge.title}</h2>
+                {selectedChallenge.execution_available === false && (
+                  <div className="problem-meta-box">
+                    <h4>SANDBOX STATUS</h4>
+                    <p>Automated Judge0 test cases are not yet verified for this challenge. Judged submission is currently unavailable.</p>
+                  </div>
+                )}
                 <div className="problem-text">{selectedChallenge.description}</div>
                 
                 {selectedChallenge.constraints && (
@@ -362,37 +599,8 @@ const CodingDojo = () => {
               </div>
             )}
 
-            {activeTab === 'results' && result && (
-              <div className="results-view fade-in">
-                <div className={`status-banner ${result.success ? 'success' : 'failure'}`}>
-                  {result.success ? <CheckCircle size={28}/> : <RotateCcw size={28}/>}
-                  <div>
-                    <h3>{result.success ? "Accepted" : "Revision Required"}</h3>
-                    <p>{result.success ? "All logic tests passed successfully." : "The code has logic flaws."}</p>
-                  </div>
-                </div>
-
-                <div className="metrics-grid">
-                   <div className="metric-card">
-                      <span className="m-label">LOGIC_SCORE</span>
-                      <span className="m-val">{result.clarity_score}/10</span>
-                   </div>
-                   <div className="metric-card">
-                      <span className="m-label">EFFICIENCY</span>
-                      <span className="m-val">{result.confidence_score}/10</span>
-                   </div>
-                </div>
-
-                <div className="improvements-list">
-                  <h4>SUGGESTED OPTIMIZATIONS</h4>
-                  {result.improvements?.map((imp, i) => (
-                    <div key={i} className="imp-item">
-                       <Zap size={14} className="text-indigo"/>
-                       <span>{imp}</span>
-                    </div>
-                  ))}
-                </div>
-              </div>
+            {activeTab === 'results' && (
+              <CodingResultsView result={result} submissionError={submissionError} />
             )}
 
             {activeTab === 'feedback' && result && (
@@ -436,7 +644,7 @@ const CodingDojo = () => {
                language={language}
                theme="vs-dark"
                value={code}
-               onChange={(val) => setCode(val)}
+               onChange={(val) => setCode(val ?? '')}
                options={{
                  fontSize: 14,
                  minimap: { enabled: false },

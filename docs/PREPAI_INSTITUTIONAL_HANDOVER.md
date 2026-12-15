@@ -127,8 +127,9 @@ $$\text{Overall Score} = (0.85 \times \text{Content Score}) + (0.15 \times \text
 | **User Account & Passwords** | Neon PostgreSQL (`users`) | Argon2 / bcrypt hash | Permanent until user deletion |
 | **Resume Text** | Neon PostgreSQL (`users.resume_text`) | Plain text (Parsed) | User editable |
 | **Interview Questions & Answers**| Neon PostgreSQL (`interviews`) | JSON structured records | Permanent historical record |
-| **Video Frames** | None | Ephemeral in-memory | **Zero video frames stored** |
-| **Microphone Audio** | None | Web Audio in-memory | **Zero audio recorded or stored** |
+| **Video Frames & Telemetry** | Browser memory (`face-api`) | Ephemeral in-memory; summary JSONB metrics | **Raw frames never uploaded or stored** |
+| **Microphone Audio & Voice Telemetry** | Browser Web Audio / Speech API | Ephemeral in-memory; summary JSONB metrics | **Raw telemetry audio never uploaded** |
+| **Optional Session Recording** | Private host storage (`storage/recordings/`) | Opt-in consent-gated `.webm` | **Owner-only access; physical deletion after `RECORDING_RETENTION_DAYS` (default `30` days), on startup/periodic cleanup, or user/session delete** |
 | **AI Telemetry & Costs** | Neon PostgreSQL (`ai_usage`) | Token counts & latency ms | Operational monitoring |
 
 ---

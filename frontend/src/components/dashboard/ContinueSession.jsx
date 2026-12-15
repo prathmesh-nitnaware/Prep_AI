@@ -33,6 +33,16 @@ export const ContinueSession = ({ latestSession, totalInterviews }) => {
 
   const handleReview = () => {
     const sId = latestSession.id || latestSession._id || latestSession.session_id;
+    if (latestSession.status === 'active' && sId) {
+      sessionStorage.setItem('active_interview_session_id', sId);
+      navigate(`/interview/live?sessionId=${encodeURIComponent(sId)}`, {
+        state: {
+          session_id: sId,
+          config: latestSession,
+        },
+      });
+      return;
+    }
     navigate(sId ? `/interview/report/${sId}` : '/interview/report', {
       state: {
         session_id: sId,
@@ -72,7 +82,7 @@ export const ContinueSession = ({ latestSession, totalInterviews }) => {
 
       <div className="continue-right">
         <button onClick={handleReview} className="btn-dash-secondary">
-          <span>Review Report</span>
+          <span>{latestSession.status === 'active' ? 'Resume Session' : 'Review Report'}</span>
           <ArrowRight size={15} />
         </button>
         <Link to="/interview/setup" className="btn-dash-primary">

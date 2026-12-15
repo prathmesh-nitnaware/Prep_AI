@@ -114,9 +114,11 @@ export function computeDashboardMetrics(sessions = []) {
   sessions.forEach(s => {
     if (s.category_scores && typeof s.category_scores === 'object') {
       Object.entries(s.category_scores).forEach(([cat, score]) => {
-        const numScore = Number(score);
-        if (!isNaN(numScore) && numScore > 0) {
-          categoryTotals[cat] = (categoryTotals[cat] || 0) + numScore;
+        const rawScore = Number(score);
+        if (!isNaN(rawScore) && rawScore > 0) {
+          // Normalize legacy 0-10 scale category_scores (technical, clarity, confidence) to 0-100 percentage
+          const pctScore = rawScore <= 10 ? Math.round(rawScore * 10) : Math.round(rawScore);
+          categoryTotals[cat] = (categoryTotals[cat] || 0) + pctScore;
           categoryCounts[cat] = (categoryCounts[cat] || 0) + 1;
         }
       });

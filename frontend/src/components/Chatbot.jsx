@@ -37,7 +37,12 @@ const Chatbot = () => {
       const response = await api.client.post("/api/chatbot/ask", { message: userText });
       setMessages((prev) => [...prev, { text: response.data.reply, isBot: true }]);
     } catch (err) {
-      setMessages((prev) => [...prev, { text: "I'm having trouble connecting to the server. Please try again later.", isBot: true }]);
+      const errorText =
+        err?.error ||
+        (err?.ai_unavailable || err?.status === 503
+          ? "AI support assistant is temporarily unavailable. Please try again shortly."
+          : err?.message || "I'm having trouble connecting to the server. Please try again later.");
+      setMessages((prev) => [...prev, { text: errorText, isBot: true }]);
     } finally {
       setLoading(false);
     }

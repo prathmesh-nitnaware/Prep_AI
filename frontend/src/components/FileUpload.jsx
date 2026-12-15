@@ -2,7 +2,7 @@ import React, { useState, useRef } from 'react';
 import { UploadCloud, FileText, X, AlertCircle } from 'lucide-react';
 import "./components.css"; // Uses the globally upgraded glass & glow styles
 
-const FileUpload = ({ onFileSelect, accept = ".pdf,.docx", label = "Upload Resume" }) => {
+const FileUpload = ({ onFileSelect, accept = ".pdf,.docx,.txt", label = "Upload Resume" }) => {
   const [dragActive, setDragActive] = useState(false);
   const [selectedFile, setSelectedFile] = useState(null);
   const [error, setError] = useState(null);
@@ -49,9 +49,9 @@ const FileUpload = ({ onFileSelect, accept = ".pdf,.docx", label = "Upload Resum
       return;
     }
 
-    // Check file size (Max 5MB)
-    if (file.size > 5 * 1024 * 1024) {
-      setError("File is too large (Max 5MB)");
+    // Check file size (Max 10MB, aligned with backend limit)
+    if (file.size > 10 * 1024 * 1024) {
+      setError("File is too large (Max 10MB)");
       return;
     }
 

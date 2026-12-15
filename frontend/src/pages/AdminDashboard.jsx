@@ -113,7 +113,8 @@ const AdminDashboard = () => {
     setPopupLoading(true);
     
     try {
-      const res = await api.client.get(`/api/admin/user/${targetUser._id}/activity`);
+      const targetId = targetUser.id || targetUser._id;
+      const res = await api.client.get(`/api/admin/user/${targetId}/activity`);
       setUserActivity(res.data);
     } catch (err) {
       console.error('Failed to load user activity details:', err);
@@ -465,7 +466,7 @@ const AdminDashboard = () => {
               <tbody>
                 {previewUsers.length > 0 ? (
                   previewUsers.map((u) => (
-                    <tr key={u._id}>
+                    <tr key={u.id || u._id}>
                       <td>
                         <div className="user-name-cell">
                           <div className="user-avatar-initials">

@@ -11,6 +11,18 @@ from typing import Dict, Tuple, Optional, Any
 # 1. CENTRALIZED MODEL PRICING (Per 1 Million Tokens) & VERSIONING
 # =====================================================================
 AI_MODEL_PRICING: Dict[str, Dict[str, Any]] = {
+    "gemini-3.1-flash-lite": {
+        "pricing_version": "google_gemini_3_1_flash_lite_2026",
+        "effective_date": "2026-03-01",
+        "input_per_million": float(os.getenv("GEMINI_3_1_FLASH_LITE_INPUT_PRICE_PER_M", "0.10")),
+        "output_per_million": float(os.getenv("GEMINI_3_1_FLASH_LITE_OUTPUT_PRICE_PER_M", "0.40")),
+    },
+    "gemini-3.8-flash": {
+        "pricing_version": "google_gemini_3_8_flash_2026",
+        "effective_date": "2026-03-01",
+        "input_per_million": float(os.getenv("GEMINI_3_8_FLASH_INPUT_PRICE_PER_M", "0.10")),
+        "output_per_million": float(os.getenv("GEMINI_3_8_FLASH_OUTPUT_PRICE_PER_M", "0.40")),
+    },
     "gemini-2.0-flash": {
         "pricing_version": "google_gemini_2026_01",
         "effective_date": "2026-01-01",
@@ -41,6 +53,12 @@ AI_MODEL_PRICING: Dict[str, Dict[str, Any]] = {
         "input_per_million": 0.0,
         "output_per_million": 0.0,
     },
+    "unavailable": {
+        "pricing_version": "unavailable_v1",
+        "effective_date": "2026-01-01",
+        "input_per_million": 0.0,
+        "output_per_million": 0.0,
+    },
 }
 
 # Default fallback pricing if an unlisted model is specified
@@ -61,6 +79,8 @@ def get_model_pricing_metadata(model_name: Optional[str]) -> Dict[str, Any]:
         return DEFAULT_MODEL_PRICING
 
     clean_model = model_name.lower().strip()
+    if clean_model in ("none", "unknown", "unavailable"):
+        return AI_MODEL_PRICING["unavailable"]
     if clean_model.startswith("ollama") or "ollama" in clean_model:
         return AI_MODEL_PRICING["ollama"]
     if clean_model.startswith("fallback") or "fallback" in clean_model:

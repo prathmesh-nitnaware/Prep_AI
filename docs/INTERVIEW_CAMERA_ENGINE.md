@@ -2,7 +2,7 @@
 
 ## 1. Executive Summary & Capabilities Inventory
 
-The **PrepAI Interview Camera Engine** provides deterministic, privacy-preserving, in-browser visual analysis during mock interviews. It extracts observable behavioral signals (face presence, framing bounds, gaze deviation, and movement stability) without sending raw video to external servers and without claiming unverified psychological states (such as dishonesty, nervousness, or deception).
+The **PrepAI Interview Camera Engine** provides deterministic, privacy-preserving, in-browser visual analysis during mock interviews. It extracts observable behavioral signals (face presence, framing bounds, gaze deviation, and movement stability) locally in the browser without sending raw frames to external AI providers and without claiming unverified psychological states (such as dishonesty, nervousness, or deception). Separate from camera telemetry, optional WebM session recording is off by default and is uploaded only if the candidate explicitly opts in via recording consent to authenticated, owner-scoped private storage (`RECORDING_RETENTION_DAYS=30`; expired files are physically deleted on server startup, periodic cleanup sweeps, retrieval checks, or user/session deletion).
 
 ### Capability Status Classification
 
@@ -16,7 +16,7 @@ The **PrepAI Interview Camera Engine** provides deterministic, privacy-preservin
 | **Multi-Face Detection** | `IMPLEMENTED` | `detectAllFaces` count tracking | Client-side event counter |
 | **Observable Delivery Coaching** | `IMPLEMENTED` | Rule-based coaching generation | Stored in PostgreSQL JSONB |
 | **Psychological State Guessing** | `EXCLUDED BY DESIGN` | *Prohibited to ensure academic & hiring credibility* | N/A |
-| **Raw Video Persistence** | `EXCLUDED BY DESIGN` | *Never transmitted to backend or third-party* | N/A |
+| **Optional Session Recording** | `OPT-IN CONSENT ONLY` | *Disabled by default; uploaded only with explicit user consent to owner-scoped private storage (physical retention cleanup after `RECORDING_RETENTION_DAYS=30`, plus user/session delete)* | N/A (telemetry remains local) |
 
 ---
 

@@ -1,13 +1,24 @@
 """
 routes/admin.py — Admin routes using Neon PostgreSQL
 """
+import logging
+import uuid
 from flask import Blueprint, jsonify
 from utils.auth_helpers import admin_required
 from extensions import get_db, dict_cursor
 from datetime import datetime, timedelta, timezone
 from .coding_data import CHALLENGES
 
+logger = logging.getLogger(__name__)
 admin_bp = Blueprint("admin", __name__)
+
+
+def _is_valid_uuid(val: str) -> bool:
+    try:
+        uuid.UUID(str(val))
+        return True
+    except (ValueError, TypeError, AttributeError):
+        return False
 
 
 @admin_bp.route("/analytics", methods=["GET", "OPTIONS"])
@@ -61,7 +72,8 @@ def get_analytics(current_user):
         return jsonify({"total_users": total_users, "chart_data": chart_data}), 200
 
     except Exception as e:
-        return jsonify({"error": str(e)}), 500
+        logger.error("Admin analytics error: %s", type(e).__name__)
+        return jsonify({"error": "Failed to load analytics"}), 500
 
 
 @admin_bp.route("/users", methods=["GET", "OPTIONS"])
@@ -106,12 +118,15 @@ def get_users(current_user):
         return jsonify({"users": users}), 200
 
     except Exception as e:
-        return jsonify({"error": str(e)}), 500
+        logger.error("Admin users error: %s", type(e).__name__)
+        return jsonify({"error": "Failed to load users"}), 500
 
 
 @admin_bp.route("/user/<user_id>/activity", methods=["GET", "OPTIONS"])
 @admin_required
 def get_user_activity(current_user, user_id):
+    if not _is_valid_uuid(user_id):
+        return jsonify({"error": "Invalid user ID"}), 400
     try:
         today          = datetime.now(timezone.utc)
         seven_days_ago = today - timedelta(days=7)
@@ -148,7 +163,7 @@ def get_user_activity(current_user, user_id):
         avg_score = round(
             sum(int(i.get("overall_score") or 0) for i in interviews) / total_interviews, 1
         ) if total_interviews else 0
-        coding_solved = sum(1 for c in coding if c.get("success", False))
+        coding_solved = len({c.get("challenge_id") for c in coding if c.get("success") and c.get("challenge_id")})
 
         # Timeline
         timeline = []
@@ -178,7 +193,14 @@ def get_user_activity(current_user, user_id):
         timeline.sort(key=lambda x: x["date"], reverse=True)
 
         # Scores chart
-        sorted_iv    = sorted(interviews, key=lambda x: x.get("created_at") or datetime.min)
+        def _sort_dt(dt_val):
+            if not dt_val:
+                return datetime.min.replace(tzinfo=timezone.utc)
+            if dt_val.tzinfo is None:
+                return dt_val.replace(tzinfo=timezone.utc)
+            return dt_val
+
+        sorted_iv    = sorted(interviews, key=lambda x: _sort_dt(x.get("created_at")))
         scores_list  = [{"role": i.get("role", "Developer"), "score": int(i.get("overall_score") or 0)} for i in sorted_iv]
 
         # Activity chart — last 7 days
@@ -227,7 +249,8 @@ def get_user_activity(current_user, user_id):
         }), 200
 
     except Exception as e:
-        return jsonify({"error": str(e)}), 500
+        logger.error("Admin user activity error: %s", type(e).__name__)
+        return jsonify({"error": "Failed to load user activity"}), 500
 
 
 # ── AI COST & TELEMETRY ANALYTICS (Phase 11) ─────────────────
@@ -247,5 +270,6 @@ def get_ai_metrics(current_user):
         metrics = get_admin_ai_metrics(period=period, custom_start=custom_start, custom_end=custom_end)
         return jsonify(metrics), 200
     except Exception as e:
-        return jsonify({"error": str(e)}), 500
+        logger.error("Admin AI metrics error: %s", type(e).__name__)
+        return jsonify({"error": "Failed to load AI metrics"}), 500
 

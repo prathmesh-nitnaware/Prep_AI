@@ -1,19 +1,17 @@
-import os
-from .ollama_provider import OllamaProvider
+"""
+Deprecated compatibility factory — delegates to central services.ai.gemini_service.
+"""
+from services.ai import gemini_service
+
 
 class AIFactory:
     _instance = None
-    _provider = None
 
     @classmethod
     def get_provider(cls):
         if cls._instance is None:
-            provider_type = os.getenv("AI_PROVIDER", "ollama").lower()
-            if provider_type == "ollama":
-                cls._instance = OllamaProvider()
-            # Add GeminiProvider / OpenAIProvider here later
-            else:
-                cls._instance = OllamaProvider() # Fallback
+            cls._instance = gemini_service
         return cls._instance
+
 
 ai_service = AIFactory.get_provider()

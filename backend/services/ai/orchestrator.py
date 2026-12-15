@@ -70,6 +70,7 @@ def record_ai_usage(
     validation_failed: bool = False,
     truncation_detected: bool = False,
     conn: Optional[Any] = None,
+    error: Optional[Exception] = None,
 ) -> None:
     """
     Persists AI usage telemetry into Neon ai_usage table.
@@ -80,17 +81,19 @@ def record_ai_usage(
         in_tokens = result.usage.input_tokens if result else None
         out_tokens = result.usage.output_tokens if result else None
         tot_tokens = result.usage.total_tokens if result else None
-        used_model = result.model_used if result else model
-        used_provider = result.provider if result else provider
+        err_model = getattr(error, "model_used", None) if error else None
+        err_provider = getattr(error, "provider", None) if error else None
+        used_model = result.model_used if result else (err_model or model)
+        used_provider = result.provider if result else (err_provider or provider)
         prompt_ver = result.prompt_version if result else (prompt_version or get_prompt_version(request_type))
         req_latency = result.latency_ms if result else latency_ms
         prov_latency = result.provider_latency_ms if result else (provider_latency_ms or req_latency)
-        ret_delay = result.retry_delay_ms if result else retry_delay_ms
-        retry_cnt = result.retry_count if result else retries
+        ret_delay = result.retry_delay_ms if result else (getattr(error, "retry_delay_ms", retry_delay_ms) if error else retry_delay_ms)
+        retry_cnt = result.retry_count if result else (getattr(error, "retry_count", retries) if error else retries)
         req_status = result.status if result else status
         is_cache_hit = result.cache_hit if result else cache_hit
-        val_failed = result.validation_failed if result else validation_failed
-        trunc_detected = result.truncation_detected if result else truncation_detected
+        val_failed = result.validation_failed if result else (bool(getattr(error, "validation_failed", validation_failed)) if error else validation_failed)
+        trunc_detected = result.truncation_detected if result else (bool(getattr(error, "truncation_detected", truncation_detected)) if error else truncation_detected)
 
         if result:
             p_ver = result.usage.pricing_version
@@ -174,22 +177,38 @@ def record_ai_usage(
 # 2. DETERMINISTIC SCORING ENGINE
 # =====================================================================
 
+def _is_skipped_answer(item: Dict[str, Any]) -> bool:
+    if not isinstance(item, dict):
+        return False
+    if item.get("skipped") is True:
+        return True
+    fb = item.get("feedback") or {}
+    if isinstance(fb, dict) and fb.get("skipped") is True:
+        return True
+    ans = str(item.get("answer") or "").strip().lower()
+    return ans == "skipped"
+
+
 def calculate_interview_scores(questions: List[Dict[str, Any]], answers: List[Dict[str, Any]]) -> Dict[str, Any]:
     """
     Authoritative, deterministic scoring engine for PrepAI.
     Strictly separates:
-      1. Content / Job Performance Score (85% weight)
-      2. Delivery / Communication Score (15% weight)
-      3. Overall Hiring Score (Weighted combination)
+      1. Content / Job Performance Score (85% weight when telemetry is present)
+      2. Delivery / Communication Score (15% weight when telemetry is present)
+      3. Overall Hiring Score (Weighted combination; 100% content when hardware offline)
       4. Evaluation Reliability (HIGH / MEDIUM / LOW based on telemetry and length)
       5. Session-Level Trends & Topic Breakdown
+    Never fabricates telemetry or scores for missing/skipped items.
     """
     total_questions = len(questions)
-    answered_questions = len(answers)
-    skipped_questions = max(0, total_questions - answered_questions)
-    completion_rate = round((answered_questions / max(1, total_questions)) * 100)
+    non_skipped_answers = [item for item in (answers or []) if not _is_skipped_answer(item)]
+    explicit_skipped = sum(1 for item in (answers or []) if _is_skipped_answer(item))
+    answered_questions = len(non_skipped_answers)
+    unanswered_questions = max(0, total_questions - len(answers or []))
+    skipped_questions = explicit_skipped + unanswered_questions
+    completion_rate = round((answered_questions / max(1, total_questions)) * 100) if total_questions else 0
 
-    if not answers:
+    if answered_questions == 0:
         return {
             "overall_score": 0,
             "content_score": 0,
@@ -204,6 +223,18 @@ def calculate_interview_scores(questions: List[Dict[str, Any]], answers: List[Di
             "completion_percentage": 0,
             "top_strengths": [],
             "top_weaknesses": [],
+            "top_tradeoffs_demonstrated": [],
+            "top_tradeoffs_missed": [],
+            "validated_skills": [],
+            "skills_requiring_validation": [],
+            "competency_breakdown": {
+                "technical_fundamentals": 0,
+                "architectural_depth": 0,
+                "problem_solving_reasoning": 0,
+                "behavioral_ownership": None,
+                "delivery_clarity": 0,
+            },
+            "interview_readiness_level": "Incomplete Session — No Evaluated Responses",
             "content_dimensions": {
                 "relevance": 0,
                 "technical_accuracy": 0,
@@ -213,6 +244,7 @@ def calculate_interview_scores(questions: List[Dict[str, Any]], answers: List[Di
                 "clarity": 0,
                 "avg_depth_level": 0,
                 "all_technical_errors": [],
+                "why_explanations": {},
             },
             "delivery_metrics": {
                 "avg_wpm": 0,
@@ -222,14 +254,14 @@ def calculate_interview_scores(questions: List[Dict[str, Any]], answers: List[Di
                 "total_pauses": 0,
                 "avg_face_presence_pct": 0,
                 "avg_looking_away_pct": 0,
-                "avg_posture_stability": 100,
+                "avg_posture_stability": 0,
                 "pace_assessment": "Not Recorded",
                 "camera_available": False,
                 "voice_available": False,
             },
             "session_trends": {
-                "strongest_answer": None,
-                "weakest_answer": None,
+                "strongest_question": None,
+                "weakest_question": None,
                 "performance_trend": "Insufficient Data",
                 "star_adherence_pct": 0,
                 "topic_breakdown": {},
@@ -269,7 +301,7 @@ def calculate_interview_scores(questions: List[Dict[str, Any]], answers: List[Di
     has_real_voice_telemetry = False
     has_real_cam_telemetry = False
 
-    for idx, item in enumerate(answers):
+    for idx, item in enumerate(non_skipped_answers):
         feedback = item.get("feedback") or {}
         answer_text = item.get("answer") or ""
         word_count = len(answer_text.strip().split())
@@ -366,15 +398,15 @@ def calculate_interview_scores(questions: List[Dict[str, Any]], answers: List[Di
                 delivery_coaching_tips.extend(cam_sig["coaching_tips"])
 
     # 3. Content Calculations
-    avg_content_score = round(sum(content_scores) / len(content_scores)) if content_scores else 70
-    avg_clarity = round(sum(clarity_scores) / len(clarity_scores), 1) if clarity_scores else 7.0
-    avg_confidence = round(sum(confidence_scores) / len(confidence_scores), 1) if confidence_scores else 7.0
+    avg_content_score = round(sum(content_scores) / len(content_scores)) if content_scores else 0
+    avg_clarity = round(sum(clarity_scores) / len(clarity_scores), 1) if clarity_scores else 0.0
+    avg_confidence = round(sum(confidence_scores) / len(confidence_scores), 1) if confidence_scores else 0.0
     avg_technical = round(sum(accuracy_list) / len(accuracy_list), 1) if accuracy_list else (round(avg_content_score / 10.0, 1))
-    avg_relevance = round(sum(relevance_list) / len(relevance_list), 1) if relevance_list else 7.5
-    avg_depth = round(sum(depth_list) / len(depth_list), 1) if depth_list else 7.0
-    avg_completeness = round(sum(completeness_list) / len(completeness_list), 1) if completeness_list else 7.0
-    avg_reasoning = round(sum(reasoning_list) / len(reasoning_list), 1) if reasoning_list else 7.0
-    avg_depth_level = round(sum(depth_levels_list) / len(depth_levels_list)) if depth_levels_list else 3
+    avg_relevance = round(sum(relevance_list) / len(relevance_list), 1) if relevance_list else 0.0
+    avg_depth = round(sum(depth_list) / len(depth_list), 1) if depth_list else 0.0
+    avg_completeness = round(sum(completeness_list) / len(completeness_list), 1) if completeness_list else 0.0
+    avg_reasoning = round(sum(reasoning_list) / len(reasoning_list), 1) if reasoning_list else 0.0
+    avg_depth_level = round(sum(depth_levels_list) / len(depth_levels_list)) if depth_levels_list else 0
 
     # Deduplicate top strengths, weaknesses, technical errors, and trade-offs
     dedup_strengths = list(dict.fromkeys(all_strengths))[:4]
@@ -390,36 +422,57 @@ def calculate_interview_scores(questions: List[Dict[str, Any]], answers: List[Di
         "clarity": "Structured and articulate response delivery." if avg_clarity >= 7.5 else "Lead explanations with high-level summaries before diving into low-level details.",
     }
 
-    # 4. Delivery Aggregations & Scoring
-    avg_wpm = round(sum(wpm_list) / len(wpm_list)) if wpm_list else 135
-    avg_filler_rate = round(sum(filler_rates) / len(filler_rates), 1) if filler_rates else (round((fillers_total / max(1, words_total)) * 100, 1) if words_total else 0.0)
-    avg_face_pres = round(sum(face_presence_list) / len(face_presence_list)) if face_presence_list else 95
-    avg_looking_away = round(sum(looking_away_list) / len(looking_away_list)) if looking_away_list else 10
-    avg_posture = round(sum(posture_stability_list) / len(posture_stability_list)) if posture_stability_list else 90
+    # 4. Delivery Aggregations & Scoring (Strict No-Fabrication)
+    avg_wpm = round(sum(wpm_list) / len(wpm_list)) if (has_real_voice_telemetry and wpm_list) else 0
+    avg_filler_rate = (
+        round(sum(filler_rates) / len(filler_rates), 1)
+        if filler_rates
+        else (round((fillers_total / max(1, words_total)) * 100, 1) if words_total else 0.0)
+    ) if has_real_voice_telemetry else 0.0
+    avg_face_pres = round(sum(face_presence_list) / len(face_presence_list)) if (has_real_cam_telemetry and face_presence_list) else 0
+    avg_looking_away = round(sum(looking_away_list) / len(looking_away_list)) if (has_real_cam_telemetry and looking_away_list) else 0
+    avg_posture = round(sum(posture_stability_list) / len(posture_stability_list)) if (has_real_cam_telemetry and posture_stability_list) else 0
 
-    # Deterministic Delivery Score (0-100)
+    # Deterministic Delivery Score (0-100) computed strictly from available modalities
     pace_subscore = 100 if (110 <= avg_wpm <= 165) else (85 if (95 <= avg_wpm < 110 or 165 < avg_wpm <= 180) else 70)
     filler_subscore = 100 if (avg_filler_rate <= 2.0) else (85 if (avg_filler_rate <= 4.5) else (70 if avg_filler_rate <= 7.5 else 55))
-    delivery_score = round(
-        0.30 * pace_subscore +
-        0.25 * filler_subscore +
-        0.20 * min(100, max(0, avg_face_pres)) +
-        0.15 * min(100, max(0, avg_posture)) +
-        0.10 * min(100, max(0, 100 - avg_looking_away))
-    )
 
-    pace_assessment = "Optimal Conversational"
-    if avg_wpm < 110: pace_assessment = "Deliberate / Slow"
-    elif avg_wpm > 165: pace_assessment = "Fast / Brisk"
+    if has_real_voice_telemetry and has_real_cam_telemetry:
+        delivery_score = round(
+            0.30 * pace_subscore +
+            0.25 * filler_subscore +
+            0.20 * min(100, max(0, avg_face_pres)) +
+            0.15 * min(100, max(0, avg_posture)) +
+            0.10 * min(100, max(0, 100 - avg_looking_away))
+        )
+    elif has_real_voice_telemetry:
+        delivery_score = round((0.30 * pace_subscore + 0.25 * filler_subscore) / 0.55)
+    elif has_real_cam_telemetry:
+        delivery_score = round((
+            0.20 * min(100, max(0, avg_face_pres)) +
+            0.15 * min(100, max(0, avg_posture)) +
+            0.10 * min(100, max(0, 100 - avg_looking_away))
+        ) / 0.45)
+    else:
+        delivery_score = 0
+
+    if not has_real_voice_telemetry:
+        pace_assessment = "Not Recorded"
+    elif avg_wpm < 110:
+        pace_assessment = "Deliberate / Slow"
+    elif avg_wpm <= 165:
+        pace_assessment = "Optimal Conversational"
+    else:
+        pace_assessment = "Fast / Brisk"
 
     dedup_delivery_coaching = list(dict.fromkeys(delivery_coaching_tips))[:5]
     if not dedup_delivery_coaching:
-        dedup_delivery_coaching = [
-            "Good vocal clarity and conversational pacing maintained throughout the interview.",
-            "Consistent camera eye contact and stable framing observed.",
-        ]
+        if has_real_voice_telemetry or has_real_cam_telemetry:
+            dedup_delivery_coaching = ["Delivery telemetry recorded within nominal bounds."]
+        else:
+            dedup_delivery_coaching = ["Typed response mode active; microphone and camera telemetry were not recorded."]
 
-    # 5. Overall Weighted Score (85% Content, 15% Delivery)
+    # 5. Overall Weighted Score (85% Content, 15% Delivery when hardware telemetry exists)
     if has_real_voice_telemetry or has_real_cam_telemetry:
         overall_score = round(0.85 * avg_content_score + 0.15 * delivery_score)
     else:
@@ -427,7 +480,7 @@ def calculate_interview_scores(questions: List[Dict[str, Any]], answers: List[Di
 
     # 6. Evaluation Reliability / Confidence (NOT psychological)
     avg_words = sum(answer_word_counts) / max(1, len(answer_word_counts))
-    if avg_words >= 35 and (has_real_voice_telemetry or has_real_cam_telemetry):
+    if avg_words >= 35 and (has_real_voice_telemetry or has_real_cam_telemetry) and answered_questions >= max(1, total_questions // 2):
         eval_reliability = "HIGH"
     elif avg_words >= 15:
         eval_reliability = "MEDIUM"
@@ -437,8 +490,8 @@ def calculate_interview_scores(questions: List[Dict[str, Any]], answers: List[Di
     # 7. Session-Level Trends
     strongest_idx = content_scores.index(max(content_scores)) if content_scores else 0
     weakest_idx = content_scores.index(min(content_scores)) if content_scores else 0
-    strongest_q = answers[strongest_idx].get("question_text") if answers else None
-    weakest_q = answers[weakest_idx].get("question_text") if answers else None
+    strongest_q = non_skipped_answers[strongest_idx].get("question_text") if non_skipped_answers else None
+    weakest_q = non_skipped_answers[weakest_idx].get("question_text") if non_skipped_answers else None
 
     trend_str = "Consistent Performance"
     if len(content_scores) >= 3:
@@ -449,16 +502,18 @@ def calculate_interview_scores(questions: List[Dict[str, Any]], answers: List[Di
         elif (sum(first_half)/len(first_half)) - (sum(second_half)/len(second_half)) >= 5.0:
             trend_str = "Performance Decreased on Complex Later Questions"
 
-    topic_summary = {k: round(sum(v)/len(v)) for k, v in topic_scores.items()} if topic_scores else {}
+    topic_summary = {k: round(sum(v)/len(v)) for k, v in topic_scores.items() if v} if topic_scores else {}
     star_adherence = round(sum(star_scores_list) / len(star_scores_list), 1) if star_scores_list else 0.0
 
     # 8. Validated Skills vs Skills Requiring Further Validation
     validated_skills_set = set()
     skills_requiring_val_set = set()
-    for item in answers:
+    for item in non_skipped_answers:
         fb = item.get("feedback") or {}
         val = fb.get("validated_skills") or []
-        sc = fb.get("score", 70)
+        sc = fb.get("score")
+        if sc is None:
+            continue
         q_skill = item.get("topic") or "Core Technical"
         if isinstance(val, list):
             for v in val:
@@ -466,7 +521,7 @@ def calculate_interview_scores(questions: List[Dict[str, Any]], answers: List[Di
                     validated_skills_set.add(str(v))
                 else:
                     skills_requiring_val_set.add(str(v))
-        if sc >= 75 and fb.get("technical_depth_level", 3) >= 3:
+        if sc >= 75 and (fb.get("technical_depth_level") or 0) >= 3:
             validated_skills_set.add(q_skill)
         elif sc < 65 or len(fb.get("technical_errors", [])) > 0:
             skills_requiring_val_set.add(q_skill)
@@ -476,7 +531,7 @@ def calculate_interview_scores(questions: List[Dict[str, Any]], answers: List[Di
         "technical_fundamentals": round(avg_technical * 10),
         "architectural_depth": round(avg_depth * 10),
         "problem_solving_reasoning": round(avg_reasoning * 10),
-        "behavioral_ownership": round(star_adherence) if star_scores_list else 80,
+        "behavioral_ownership": round(star_adherence) if star_scores_list else None,
         "delivery_clarity": round(avg_clarity * 10),
     }
 
@@ -657,7 +712,9 @@ class InterviewOrchestrator:
             "current_question_index": 0,
             "questions_asked": 1,
             "questions_answered": 0,
+            "questions_skipped": 0,
             "total_questions": question_count,
+            "recording_consent": False,
             "technical_strengths": [],
             "technical_gaps": [],
             "topics_covered": [],
@@ -692,191 +749,11 @@ class InterviewOrchestrator:
                 validator=lambda data: validate_questions_output(data, expected_count=question_count),
                 complexity=difficulty,
             )
-            questions = ai_res.data
+            questions = ai_res.data[:question_count]
         except Exception as e:
-            logger.error(f"Question generation failed: {e}. Using deterministic technical question fallback.")
-            role_l = role.lower()
-            if "frontend" in role_l or "ui" in role_l:
-                questions = [
-                    {
-                        "id": 1,
-                        "question": f"In a modern frontend application using {focus}, how does the browser rendering pipeline interact with virtual DOM reconciliation and state management?",
-                        "topic": "Frontend Core",
-                        "skill": focus,
-                        "difficulty": strategy["base_difficulty"],
-                        "question_type": "technical",
-                        "intent": "test_fundamentals",
-                        "expected_concepts": ["Virtual DOM", "Reconciliation", "Rendering Lifecycle", "State Hydration"],
-                        "stage": "fundamentals",
-                    },
-                    {
-                        "id": 2,
-                        "question": f"Describe a scenario where you diagnosed and fixed client-side performance degradation or memory leaks in {focus}.",
-                        "topic": "Frontend Performance",
-                        "skill": "Performance Optimization",
-                        "difficulty": strategy["base_difficulty"],
-                        "question_type": "technical",
-                        "intent": "applied_scenario",
-                        "expected_concepts": ["Bundle Size", "Profiling", "Memoization", "Layout Thrashing"],
-                        "stage": "applied",
-                    },
-                    {
-                        "id": 3,
-                        "question": "How do you architect a resilient frontend design system with micro-frontends, caching, and accessibility guarantees?",
-                        "topic": "Frontend Architecture",
-                        "skill": "Design Systems",
-                        "difficulty": min(5, strategy["base_difficulty"] + 1),
-                        "question_type": "system_design",
-                        "intent": "system_design",
-                        "expected_concepts": ["Component Modularity", "Caching", "Accessibility", "State Hydration"],
-                        "stage": "deep_technical",
-                    },
-                ]
-            elif "backend" in role_l:
-                questions = [
-                    {
-                        "id": 1,
-                        "question": f"Can you explain database indexing mechanics (such as B-Tree vs Hash indexing) and how write amplification impacts high-throughput APIs in {focus}?",
-                        "topic": "Database Fundamentals",
-                        "skill": focus,
-                        "difficulty": strategy["base_difficulty"],
-                        "question_type": "technical",
-                        "intent": "test_fundamentals",
-                        "expected_concepts": ["B-Tree Indexing", "Write Amplification", "WAL Logging", "Query Plans"],
-                        "stage": "fundamentals",
-                    },
-                    {
-                        "id": 2,
-                        "question": "How do you implement distributed cache invalidation (e.g. Cache-Aside vs Write-Through) while preventing cache stampedes under sudden traffic spikes?",
-                        "topic": "Distributed Caching",
-                        "skill": "Caching Strategies",
-                        "difficulty": strategy["base_difficulty"],
-                        "question_type": "technical",
-                        "intent": "applied_scenario",
-                        "expected_concepts": ["Cache Invalidation", "Thundering Herd", "Pub/Sub Bus", "TTL Strategies"],
-                        "stage": "applied",
-                    },
-                    {
-                        "id": 3,
-                        "question": "How would you design an idempotent, horizontally scalable payment processing API with transactional outbox and distributed locking?",
-                        "topic": "Backend System Design",
-                        "skill": "Distributed Architecture",
-                        "difficulty": min(5, strategy["base_difficulty"] + 1),
-                        "question_type": "system_design",
-                        "intent": "system_design",
-                        "expected_concepts": ["Idempotency Keys", "Transactional Outbox", "Distributed Locks", "Dead Letter Queues"],
-                        "stage": "deep_technical",
-                    },
-                ]
-            elif "ml" in role_l or "machine learning" in role_l or "ai" in role_l:
-                questions = [
-                    {
-                        "id": 1,
-                        "question": f"In machine learning systems, how do you handle data drift, covariate shift, and evaluate embeddings for semantic retrieval in {focus}?",
-                        "topic": "ML Fundamentals",
-                        "skill": focus,
-                        "difficulty": strategy["base_difficulty"],
-                        "question_type": "technical",
-                        "intent": "test_fundamentals",
-                        "expected_concepts": ["Data Drift", "Covariate Shift", "Embedding Evaluation", "Precision/Recall"],
-                        "stage": "fundamentals",
-                    },
-                    {
-                        "id": 2,
-                        "question": "Describe your approach to optimizing LLM inference latency through quantization (e.g. INT8/FP4), KV caching, and batching strategies.",
-                        "topic": "LLM Inference Systems",
-                        "skill": "Model Optimization",
-                        "difficulty": strategy["base_difficulty"],
-                        "question_type": "technical",
-                        "intent": "test_tradeoff_reasoning",
-                        "expected_concepts": ["Quantization", "KV Cache", "Paged Attention", "Latency vs Perplexity"],
-                        "stage": "applied",
-                    },
-                    {
-                        "id": 3,
-                        "question": "How do you design a production-grade RAG pipeline capable of handling 50k QPS with hybrid vector/BM25 search and real-time reranking?",
-                        "topic": "AI System Design",
-                        "skill": "RAG Architecture",
-                        "difficulty": min(5, strategy["base_difficulty"] + 1),
-                        "question_type": "system_design",
-                        "intent": "system_design",
-                        "expected_concepts": ["Vector Indexing (HNSW)", "Hybrid Search", "Cross-Encoder Reranking", "Caching"],
-                        "stage": "deep_technical",
-                    },
-                ]
-            elif "devops" in role_l or "sre" in role_l or "cloud" in role_l:
-                questions = [
-                    {
-                        "id": 1,
-                        "question": f"In a cloud-native infrastructure using {focus}, how do you diagnose pod CrashLoopBackOff states, split-brain scenarios, and manage etcd consistency?",
-                        "topic": "Cloud Infrastructure",
-                        "skill": focus,
-                        "difficulty": strategy["base_difficulty"],
-                        "question_type": "technical",
-                        "intent": "test_fundamentals",
-                        "expected_concepts": ["etcd Raft Consensus", "CrashLoop Triage", "Liveness/Readiness Probes", "Resource Limits"],
-                        "stage": "fundamentals",
-                    },
-                    {
-                        "id": 2,
-                        "question": "How do you implement zero-downtime blue/green or canary deployments across multi-region Kubernetes clusters with automated rollbacks?",
-                        "topic": "Deployment Automation",
-                        "skill": "CI/CD & SRE",
-                        "difficulty": strategy["base_difficulty"],
-                        "question_type": "technical",
-                        "intent": "applied_scenario",
-                        "expected_concepts": ["Canary Traffic Shifting", "Automated Rollback", "Service Meshes", "Health Probes"],
-                        "stage": "applied",
-                    },
-                    {
-                        "id": 3,
-                        "question": "How would you design a disaster recovery and chaos engineering strategy for a multi-region infrastructure requiring 99.99% uptime?",
-                        "topic": "SRE Architecture",
-                        "skill": "Reliability & DR",
-                        "difficulty": min(5, strategy["base_difficulty"] + 1),
-                        "question_type": "system_design",
-                        "intent": "system_design",
-                        "expected_concepts": ["RTO/RPO SLA", "Chaos Injection", "Multi-region DNS Failover", "Circuit Breakers"],
-                        "stage": "deep_technical",
-                    },
-                ]
-            else:
-                questions = [
-                    {
-                        "id": 1,
-                        "question": f"Can you explain the core architectural principles and internal mechanics of {focus} in a {role} role?",
-                        "topic": focus,
-                        "skill": focus,
-                        "difficulty": strategy["base_difficulty"],
-                        "question_type": "technical",
-                        "intent": "test_fundamentals",
-                        "expected_concepts": ["Architecture", "Tradeoffs", "Best Practices"],
-                        "stage": "fundamentals",
-                    },
-                    {
-                        "id": 2,
-                        "question": f"Describe an applied engineering challenge you solved in {focus} and how you evaluated implementation trade-offs.",
-                        "topic": focus,
-                        "skill": "Applied Implementation",
-                        "difficulty": strategy["base_difficulty"],
-                        "question_type": "technical",
-                        "intent": "applied_scenario",
-                        "expected_concepts": ["Problem Solving", "Scalability", "Resolution"],
-                        "stage": "applied",
-                    },
-                    {
-                        "id": 3,
-                        "question": f"How do you design for high concurrency, failure modes, and performance optimization in {role} systems?",
-                        "topic": "System Architecture",
-                        "skill": "Concurrency & Scale",
-                        "difficulty": min(5, strategy["base_difficulty"] + 1),
-                        "question_type": "system_design",
-                        "intent": "system_design",
-                        "expected_concepts": ["Concurrency", "Failure Isolation", "Latency"],
-                        "stage": "deep_technical",
-                    },
-                ]
-            ai_res = None
+            logger.error("Question generation failed: %s", type(e).__name__)
+            record_ai_usage("QUESTION_GENERATION", user_id=user_id, status="unavailable", model="none", error=e)
+            raise AIServiceError("AI question generation service is currently unavailable. Please try again.") from e
 
         with get_db() as conn:
             with dict_cursor(conn) as cur:
@@ -928,15 +805,16 @@ class InterviewOrchestrator:
         question_data: Dict[str, Any],
         answer_text: str,
         signals: Optional[Dict[str, Any]] = None,
+        skipped: bool = False,
     ) -> Dict[str, Any]:
         """
         Evaluates a candidate's answer with:
         1. PostgreSQL Row Locking (SELECT FOR UPDATE): Concurrency safety across replicas.
         2. Duplicate Prevention / Idempotency: Returns cached evaluation without Gemini call.
-        3. MCQ Deterministic Processing: 0 AI calls for objective questions.
-        4. Isolated Subjective Prompt: Compact evaluation without historical overhead.
-        5. Delivery Signals Persistence: Stores voice/camera telemetry for coaching analysis.
-        6. Dynamic Interview State Update: Updates strengths, gaps, validated skills, and difficulty.
+        3. Skipped Question Support: Records skipped state without fabricating AI scores.
+        4. MCQ Deterministic Processing: 0 AI calls for objective questions.
+        5. Explicit AI Failure Propagation: Raises AIServiceError instead of fabricating scores.
+        6. Delivery Signals Persistence: Stores voice/camera telemetry for coaching analysis.
         """
         if isinstance(question_data, str):
             question_data = {"question": question_data, "id": str(question_data)}
@@ -946,6 +824,20 @@ class InterviewOrchestrator:
         target_qid = question_data.get("id")
         q_type = str(question_data.get("question_type", "technical")).lower()
         correct_answer = question_data.get("correct_answer")
+
+        # Normalize signals envelope to {"voice": {...}, "camera": {...}}
+        normalized_signals: Dict[str, Any] = {}
+        if isinstance(signals, dict):
+            if "voice" in signals or "camera" in signals:
+                normalized_signals = {
+                    "voice": signals.get("voice") if isinstance(signals.get("voice"), dict) else {},
+                    "camera": signals.get("camera") if isinstance(signals.get("camera"), dict) else {},
+                }
+            elif signals:
+                normalized_signals = {"voice": signals, "camera": {}}
+
+        ai_res = None
+        ai_failed = False
 
         # ── TRANSACTION WITH ROW LOCKING ──────────────────────────────
         with get_db() as conn:
@@ -978,7 +870,7 @@ class InterviewOrchestrator:
 
                 # ── IDEMPOTENCY CHECK (Inside Lock) ───────────────────
                 for existing in current_answers:
-                    if existing.get("question_id") == target_qid:
+                    if target_qid is not None and str(existing.get("question_id")) == str(target_qid):
                         logger.info(f"Duplicate submission detected for session {session_id}, question {target_qid}. Returning cached evaluation.")
                         record_ai_usage(
                             "ANSWER_EVALUATION",
@@ -990,6 +882,52 @@ class InterviewOrchestrator:
                             conn=conn,
                         )
                         return existing.get("feedback", {})
+
+                # ── SKIPPED QUESTION (0 AI CALLS, NO FAKE SCORES) ──────
+                if skipped:
+                    feedback = {
+                        "skipped": True,
+                        "score": None,
+                        "technical_depth_level": None,
+                        "feedback": "Question skipped by candidate.",
+                        "strengths": [],
+                        "improvements": [],
+                        "recommended_next_action": "continue",
+                    }
+                    q_topic = question_data.get("topic", "General")
+                    q_skill = question_data.get("skill") or q_topic
+
+                    state.setdefault("topics_covered", [])
+                    if q_topic not in state["topics_covered"]:
+                        state["topics_covered"].append(q_topic)
+
+                    state["questions_skipped"] = int(state.get("questions_skipped", 0)) + 1
+                    total_target = state.get("total_questions", 5)
+                    state["interview_progress"] = round(min(1.0, (len(current_answers) + 1) / max(1, total_target)), 2)
+
+                    current_answers.append({
+                        "question_id": target_qid,
+                        "question_text": question_data.get("question", ""),
+                        "topic": q_topic,
+                        "skill": q_skill,
+                        "question_type": q_type,
+                        "skipped": True,
+                        "answer": "",
+                        "feedback": feedback,
+                        "signals": {},
+                        "submitted_at": datetime.now(timezone.utc).isoformat(),
+                    })
+
+                    cur.execute(
+                        """
+                        UPDATE interviews
+                        SET answers = %s,
+                            interview_state = %s
+                        WHERE id = %s AND user_id = %s
+                        """,
+                        (json.dumps(current_answers), json.dumps(state), session_id, user_id)
+                    )
+                    return feedback
 
                 # ── MCQ / OBJECTIVE QUESTION DETERMINISTIC CHECK ──────
                 if q_type == "mcq" and correct_answer is not None:
@@ -1040,161 +978,99 @@ class InterviewOrchestrator:
                         )
                         feedback = ai_res.data
                     except Exception as e:
-                        logger.error(f"Answer evaluation AI error: {e}. Applying safe fallback evaluation.")
-                        words = len(answer_text.strip().split())
-                        # Check for dense technical domain vocabulary (substance over length)
-                        tech_keywords = [
-                            "partition", "commit log", "syscall", "throughput", "concurrency",
-                            "latency", "sharding", "replication", "cache", "offset", "append-only",
-                            "sendfile", "index", "btree", "tradeoff", "consensus", "wal", "lock"
+                        logger.error("Answer evaluation AI error: %s", type(e).__name__)
+                        ai_err_obj = e
+                        ai_failed = True
+
+                if not ai_failed:
+                    # ── UPDATE INTERVIEW STATE DETERMINISTICALLY ──────────
+                    eval_score = feedback.get("score", 0)
+                    eval_depth = feedback.get("technical_depth_level", 3)
+                    q_topic = question_data.get("topic", "General")
+                    q_skill = question_data.get("skill") or q_topic
+
+                    state.setdefault("topics_covered", [])
+                    if q_topic not in state["topics_covered"]:
+                        state["topics_covered"].append(q_topic)
+
+                    state.setdefault("skills_tested", [])
+                    if q_skill not in state["skills_tested"]:
+                        state["skills_tested"].append(q_skill)
+
+                    state.setdefault("technical_strengths", [])
+                    state.setdefault("technical_gaps", [])
+                    state.setdefault("topics_weak", [])
+                    state.setdefault("validated_skills", [])
+                    state.setdefault("skills_to_validate", strategy.get("skills_to_validate", []))
+
+                    if eval_score >= 75 and eval_depth >= 3:
+                        for s in feedback.get("strengths", []):
+                            if s not in state["technical_strengths"]:
+                                state["technical_strengths"].append(s)
+                        for val_s in feedback.get("validated_skills", []):
+                            if val_s not in state["validated_skills"]:
+                                state["validated_skills"].append(val_s)
+                        if q_skill not in state["validated_skills"]:
+                            state["validated_skills"].append(q_skill)
+
+                        state["skills_to_validate"] = [
+                            s for s in state["skills_to_validate"]
+                            if s.lower() != q_skill.lower() and s.lower() != q_topic.lower()
                         ]
-                        tech_density = sum(1 for kw in tech_keywords if kw in answer_text.lower())
+                    elif eval_score < 65:
+                        for w in feedback.get("improvements", []):
+                            if w not in state["technical_gaps"]:
+                                state["technical_gaps"].append(w)
+                        if q_topic not in state["topics_weak"]:
+                            state["topics_weak"].append(q_topic)
 
-                        if words < 10 and tech_density == 0:
-                            fb_score = 48
-                            fb_depth = 1
-                            fb_acc = 5
-                            fb_strengths = ["Brief response submitted"]
-                            fb_improvements = ["Elaborate on core engineering mechanics and provide architectural detail"]
-                            fb_action = "probe_deeper"
-                        elif tech_density >= 2 or words >= 25:
-                            fb_score = 85
-                            fb_depth = 4
-                            fb_acc = 8
-                            fb_strengths = ["Comprehensive conceptual articulation", "Good technical reasoning"]
-                            fb_improvements = ["Consider quantifying performance trade-offs"]
-                            fb_action = "increase_difficulty"
-                        else:
-                            fb_score = 65
-                            fb_depth = 2
-                            fb_acc = 6
-                            fb_strengths = ["Clear high-level overview"]
-                            fb_improvements = ["Add practical examples and discuss failure edge cases"]
-                            fb_action = "continue"
+                    curr_diff = state.get("current_difficulty", 3)
+                    if eval_score >= 85 and eval_depth >= 4:
+                        new_diff = min(5, curr_diff + 1)
+                    elif eval_score < 60:
+                        new_diff = max(1, curr_diff - 1)
+                    else:
+                        new_diff = curr_diff
+                    state["current_difficulty"] = new_diff
 
-                        star_score = 100 if any(k in answer_text.lower() for k in ("situation", "task", "action", "result")) else 75
+                    state["recent_answer_quality"] = eval_score
+                    state["recent_depth_level"] = eval_depth
+                    state["recent_recommended_action"] = feedback.get("recommended_next_action", "continue")
+                    non_skipped_cnt = sum(1 for a in current_answers if not _is_skipped_answer(a)) + 1
+                    state["questions_answered"] = non_skipped_cnt
+                    total_target = state.get("total_questions", 5)
+                    state["interview_progress"] = round(min(1.0, (len(current_answers) + 1) / max(1, total_target)), 2)
 
-                        feedback = {
-                            "score": fb_score,
-                            "score_10": round(fb_score / 10),
-                            "relevance": 8,
-                            "technical_accuracy": fb_acc,
-                            "correctness": fb_acc,
-                            "depth": fb_depth * 2,
-                            "technical_depth": fb_depth * 2,
-                            "completeness": round(fb_score / 10),
-                            "reasoning": 7,
-                            "clarity_score": 8,
-                            "confidence_score": 7,
-                            "evidence": 7,
-                            "technical_depth_level": fb_depth,
-                            "technical_errors": ["Superficial explanation"] if words < 12 else [],
-                            "missing_concepts": ["System mechanics", "Trade-offs"] if words < 12 else [],
-                            "tradeoffs_identified": ["Latency vs consistency", "Concurrency models"] if tech_density >= 2 else [],
-                            "tradeoffs_missed": ["Failure isolation and recovery"] if tech_density < 2 else [],
-                            "evidence_summary": f"Demonstrated Level {fb_depth}/5 understanding with {'solid architectural reasoning' if fb_score >= 75 else 'basic high-level overview'}.",
-                            "validated_skills": [question_data.get("topic", "General Engineering")] if fb_score >= 75 else [],
-                            "star_analysis": {
-                                "situation": True,
-                                "task": True,
-                                "action": True,
-                                "result": True if star_score == 100 else False,
-                                "star_score": star_score,
-                            },
-                            "recommended_next_action": fb_action,
-                            "recommended_follow_up": "Probe on failure recovery" if words < 12 else "",
-                            "feedback": f"Answer recorded. {'Detailed technical response.' if fb_score >= 75 else 'Brief response; further depth recommended.'}",
-                            "strengths": fb_strengths,
-                            "improvements": fb_improvements,
-                            "evaluation_status": "fallback",
-                        }
-                        ai_res = None
+                    # ── PERSIST IN NEON ───────────────────────────────────
+                    current_answers.append({
+                        "question_id": target_qid,
+                        "question_text": question_data.get("question", ""),
+                        "topic": q_topic,
+                        "skill": q_skill,
+                        "question_type": q_type,
+                        "skipped": False,
+                        "answer": answer_text,
+                        "feedback": feedback,
+                        "signals": normalized_signals,
+                        "submitted_at": datetime.now(timezone.utc).isoformat(),
+                    })
 
-                # ── UPDATE INTERVIEW STATE DETERMINISTICALLY ──────────
-                eval_score = feedback.get("score", 70)
-                eval_depth = feedback.get("technical_depth_level", 3)
-                q_topic = question_data.get("topic", "General")
-                q_skill = question_data.get("skill") or q_topic
+                    cur.execute(
+                        """
+                        UPDATE interviews
+                        SET answers = %s,
+                            interview_state = %s
+                        WHERE id = %s AND user_id = %s
+                        """,
+                        (json.dumps(current_answers), json.dumps(state), session_id, user_id)
+                    )
 
-                state.setdefault("topics_covered", [])
-                if q_topic not in state["topics_covered"]:
-                    state["topics_covered"].append(q_topic)
-
-                state.setdefault("skills_tested", [])
-                if q_skill not in state["skills_tested"]:
-                    state["skills_tested"].append(q_skill)
-
-                state.setdefault("technical_strengths", [])
-                state.setdefault("technical_gaps", [])
-                state.setdefault("validated_skills", [])
-                state.setdefault("skills_to_validate", strategy.get("skills_to_validate", []))
-
-                if eval_score >= 75 and eval_depth >= 3:
-                    for s in feedback.get("strengths", []):
-                        if s not in state["technical_strengths"]:
-                            state["technical_strengths"].append(s)
-                    for val_s in feedback.get("validated_skills", []):
-                        if val_s not in state["validated_skills"]:
-                            state["validated_skills"].append(val_s)
-                    if q_skill not in state["validated_skills"]:
-                        state["validated_skills"].append(q_skill)
-                    
-                    # Remove from unvalidated queue if present
-                    state["skills_to_validate"] = [
-                        s for s in state["skills_to_validate"]
-                        if s.lower() != q_skill.lower() and s.lower() != q_topic.lower()
-                    ]
-                elif eval_score < 65:
-                    for w in feedback.get("improvements", []):
-                        if w not in state["technical_gaps"]:
-                            state["technical_gaps"].append(w)
-                    if q_topic not in state["topics_weak"]:
-                        state["topics_weak"].append(q_topic)
-
-                # Controlled Difficulty Progression
-                curr_diff = state.get("current_difficulty", 3)
-                if eval_score >= 85 and eval_depth >= 4:
-                    new_diff = min(5, curr_diff + 1)
-                elif eval_score < 60:
-                    new_diff = max(1, curr_diff - 1)
-                else:
-                    new_diff = curr_diff
-                state["current_difficulty"] = new_diff
-
-                state["recent_answer_quality"] = eval_score
-                state["recent_depth_level"] = eval_depth
-                state["recent_recommended_action"] = feedback.get("recommended_next_action", "continue")
-                state["questions_answered"] = len(current_answers) + 1
-                total_target = state.get("total_questions", 5)
-                state["interview_progress"] = round(min(1.0, state["questions_answered"] / max(1, total_target)), 2)
-
-                # ── PERSIST IN NEON ───────────────────────────────────
-                current_answers.append({
-                    "question_id": target_qid,
-                    "question_text": question_data.get("question", ""),
-                    "topic": q_topic,
-                    "skill": q_skill,
-                    "question_type": q_type,
-                    "answer": answer_text,
-                    "feedback": feedback,
-                    "signals": signals or {},
-                    "submitted_at": datetime.now(timezone.utc).isoformat(),
-                })
-
-                cur.execute(
-                    """
-                    UPDATE interviews
-                    SET answers = %s,
-                        interview_state = %s
-                    WHERE id = %s AND user_id = %s
-                    """,
-                    (json.dumps(current_answers), json.dumps(state), session_id, user_id)
-                )
+        if ai_failed:
+            record_ai_usage("ANSWER_EVALUATION", interview_id=session_id, user_id=user_id, status="unavailable", model="none", error=locals().get("ai_err_obj"))
+            raise AIServiceError("AI evaluation service is currently unavailable. Please retry.")
 
         if ai_res:
             record_ai_usage("ANSWER_EVALUATION", result=ai_res, interview_id=session_id, user_id=user_id)
-        elif q_type != "mcq":
-            record_ai_usage("ANSWER_EVALUATION", interview_id=session_id, user_id=user_id, status="fallback", model="fallback/heuristic")
 
         return feedback
 
@@ -1241,15 +1117,21 @@ class InterviewOrchestrator:
                 if isinstance(strategy, str):
                     strategy = json.loads(strategy)
 
-                total_questions = strategy.get("total_questions", len(questions) or 5)
-                next_index = current_index + 1
+                total_questions = int(strategy.get("total_questions") or state.get("total_questions") or len(questions) or 5)
+                next_index = max(0, int(current_index)) + 1
 
-                # If interview target is reached
-                if next_index >= total_questions and len(answers) >= total_questions:
+                # Strictly enforce interview question ceiling (never generate extra questions)
+                if next_index >= total_questions:
                     return {"done": True, "message": "Interview complete", "session_id": session_id}
 
                 # If next question is already available in the pre-generated questions list
                 if next_index < len(questions):
+                    state["current_question_index"] = next_index
+                    state["questions_asked"] = max(int(state.get("questions_asked", 1)), next_index + 1)
+                    cur.execute(
+                        "UPDATE interviews SET interview_state = %s WHERE id = %s AND user_id = %s",
+                        (json.dumps(state), session_id, user_id),
+                    )
                     return {"question": questions[next_index], "index": next_index, "done": False}
 
                 # ── DYNAMIC ADAPTIVE QUESTION GENERATION ───────────────
@@ -1308,6 +1190,7 @@ class InterviewOrchestrator:
                     job_description=row.get("job_description", ""),
                 )
 
+                ai_failed = False
                 try:
                     ai_res = gemini_service.execute_structured_request(
                         prompt=prompt,
@@ -1317,39 +1200,33 @@ class InterviewOrchestrator:
                     )
                     next_question = ai_res.data
                 except Exception as e:
-                    logger.error(f"Adaptive question generation failed: {e}. Using deterministic stage question.")
-                    fallback_intent = "probe_technical_gap" if rec_action == "probe_deeper" else ("validate_resume_skill" if state.get("skills_to_validate") else "system_design" if stage_target == "system_design" else ("behavioral" if stage_target == "behavioral" else "test_tradeoff_reasoning"))
-                    next_question = {
-                        "id": next_index + 1,
-                        "question": f"In a {row.get('role', 'Technical')} role, how do you handle {stage_target.replace('_', ' ')} challenges and edge-cases?",
-                        "topic": f"{stage_target.title()} Scenario",
-                        "skill": row.get("focus", "Engineering"),
-                        "difficulty": target_diff,
-                        "question_type": "behavioral" if stage_target == "behavioral" else "technical",
-                        "intent": fallback_intent,
-                        "expected_concepts": ["Problem Solving", "Architecture", "Trade-offs"],
-                        "follow_up_allowed": True,
-                        "stage": stage_target,
-                    }
+                    logger.error("Adaptive question generation failed: %s", type(e).__name__)
+                    ai_err_obj = e
+                    ai_failed = True
                     ai_res = None
 
-                if next_index < len(questions):
-                    questions[next_index] = next_question
-                else:
-                    questions.append(next_question)
+                if not ai_failed:
+                    if next_index < len(questions):
+                        questions[next_index] = next_question
+                    else:
+                        questions.append(next_question)
 
-                state["current_question_index"] = next_index
-                state["questions_asked"] = len(questions)
+                    state["current_question_index"] = next_index
+                    state["questions_asked"] = len(questions)
 
-                cur.execute(
-                    """
-                    UPDATE interviews
-                    SET questions = %s,
-                        interview_state = %s
-                    WHERE id = %s AND user_id = %s
-                    """,
-                    (json.dumps(questions), json.dumps(state), session_id, user_id)
-                )
+                    cur.execute(
+                        """
+                        UPDATE interviews
+                        SET questions = %s,
+                            interview_state = %s
+                        WHERE id = %s AND user_id = %s
+                        """,
+                        (json.dumps(questions), json.dumps(state), session_id, user_id)
+                    )
+
+        if ai_failed:
+            record_ai_usage("ADAPTIVE_QUESTION", interview_id=session_id, user_id=user_id, status="unavailable", model="none", error=locals().get("ai_err_obj"))
+            raise AIServiceError("AI adaptive question generation is currently unavailable. Please retry.")
 
         if ai_res:
             record_ai_usage("ADAPTIVE_QUESTION", result=ai_res, interview_id=session_id, user_id=user_id)
@@ -1360,17 +1237,21 @@ class InterviewOrchestrator:
     def get_or_generate_final_report(session_id: str, user_id: str) -> Dict[str, Any]:
         """
         Generates or retrieves the final comprehensive interview report.
-        1. If report already exists in Neon -> returns stored report (0 AI calls).
+        1. If report already exists in Neon -> returns stored report hydrated with persisted session metadata (0 AI calls).
         2. Calculates deterministic scores first.
         3. Sends compact summary to Gemini for narrative evaluation only.
-        4. Persists the generated report.
+        4. On AI failure -> does NOT fabricate narrative or cache fake reports; raises AIServiceError.
+        5. Persists the generated report.
         """
+        ai_res = None
+        ai_failed = False
+
         with get_db() as conn:
             with dict_cursor(conn) as cur:
                 cur.execute(
                     """
                     SELECT id, role, experience, focus, difficulty, status, questions, answers,
-                           report, overall_score, category_scores, interview_state, created_at
+                           report, overall_score, category_scores, interview_state, recording_url, created_at
                     FROM interviews
                     WHERE id = %s AND user_id = %s
                     FOR UPDATE
@@ -1381,6 +1262,18 @@ class InterviewOrchestrator:
 
                 if not row:
                     raise ValueError("Session not found or unauthorized")
+
+                questions = row.get("questions") or []
+                if isinstance(questions, str):
+                    questions = json.loads(questions)
+
+                answers = row.get("answers") or []
+                if isinstance(answers, str):
+                    answers = json.loads(answers)
+
+                state = row.get("interview_state") or {}
+                if isinstance(state, str):
+                    state = json.loads(state)
 
                 # ── RETURN STORED REPORT (Idempotency) ─────────────────
                 existing_report = row.get("report")
@@ -1394,17 +1287,16 @@ class InterviewOrchestrator:
                         model="cache",
                         conn=conn,
                     )
-                    if isinstance(existing_report, str):
-                        return json.loads(existing_report)
-                    return existing_report
-
-                questions = row.get("questions") or []
-                if isinstance(questions, str):
-                    questions = json.loads(questions)
-
-                answers = row.get("answers") or []
-                if isinstance(answers, str):
-                    answers = json.loads(answers)
+                    report_dict = json.loads(existing_report) if isinstance(existing_report, str) else dict(existing_report)
+                    report_dict.setdefault("session_id", str(session_id))
+                    report_dict.setdefault("role", row.get("role"))
+                    report_dict.setdefault("experience", row.get("experience"))
+                    report_dict.setdefault("difficulty", row.get("difficulty"))
+                    report_dict.setdefault("questions", questions)
+                    report_dict.setdefault("answers", answers)
+                    report_dict["recording_available"] = bool(row.get("recording_url"))
+                    report_dict["recording_consent"] = bool(state.get("recording_consent", False))
+                    return report_dict
 
                 # ── BACKEND DETERMINISTIC SCORING ──────────────────────
                 scores = calculate_interview_scores(questions, answers)
@@ -1425,78 +1317,81 @@ class InterviewOrchestrator:
                     )
                     narrative = ai_res.data
                 except Exception as e:
-                    logger.error(f"Final report AI narrative error: {e}. Using deterministic narrative fallback.")
-                    narrative = {
-                        "summary": f"Candidate completed the {row.get('role', 'Technical')} interview demonstrating solid problem solving.",
-                        "key_strengths": scores["top_strengths"] or ["Good conceptual foundation"],
-                        "growth_areas": scores["top_weaknesses"] or ["Continue practicing high-complexity scenarios"],
-                        "validated_skills": scores.get("validated_skills") or ["Core Fundamentals"],
-                        "skills_requiring_validation": scores.get("skills_requiring_validation") or ["Advanced Scale"],
-                        "technical_topics_to_revise": ["Core architecture trade-offs"],
-                        "communication_recommendations": ["Structure answers with clear problem-solution-impact flow"],
-                        "interview_readiness_level": scores.get("interview_readiness_level") or "Ready for Mid-Level Roles",
-                        "hiring_recommendation": "Recommended for Next Technical Round" if scores["overall_score"] >= 70 else "Needs Additional Preparation",
+                    logger.error("Final report AI narrative error: %s", type(e).__name__)
+                    ai_err_obj = e
+                    ai_failed = True
+                    narrative = None
+
+                if not ai_failed and narrative is not None:
+                    # ── COMBINE DETERMINISTIC METRICS + AI NARRATIVE ───────
+                    full_report = {
+                        "session_id": str(session_id),
+                        "role": row.get("role"),
+                        "experience": row.get("experience"),
+                        "difficulty": row.get("difficulty"),
+                        "questions": questions,
+                        "answers": answers,
+                        "recording_available": bool(row.get("recording_url")),
+                        "recording_consent": bool(state.get("recording_consent", False)),
+                        "overall_score": scores["overall_score"],
+                        "content_score": scores["content_score"],
+                        "technical_score": scores["technical_score"],
+                        "delivery_score": scores["delivery_score"],
+                        "clarity_score": scores["clarity_score"],
+                        "confidence_score": scores["confidence_score"],
+                        "evaluation_reliability": scores["evaluation_reliability"],
+                        "questions_total": scores["questions_total"],
+                        "questions_answered": scores["questions_answered"],
+                        "questions_skipped": scores["questions_skipped"],
+                        "completion_percentage": scores["completion_percentage"],
+                        "summary": narrative["summary"],
+                        "key_strengths": narrative["key_strengths"],
+                        "growth_areas": narrative["growth_areas"],
+                        "validated_skills": narrative.get("validated_skills") or scores.get("validated_skills", []),
+                        "skills_requiring_validation": narrative.get("skills_requiring_validation") or scores.get("skills_requiring_validation", []),
+                        "competency_breakdown": scores.get("competency_breakdown", {}),
+                        "interview_readiness_level": narrative.get("interview_readiness_level") or scores.get("interview_readiness_level", ""),
+                        "technical_topics_to_revise": narrative.get("technical_topics_to_revise", []),
+                        "communication_recommendations": narrative.get("communication_recommendations", []),
+                        "recommendations": narrative.get("growth_areas", []) + narrative.get("communication_recommendations", []),
+                        "hiring_recommendation": narrative["hiring_recommendation"],
+                        "content_dimensions": scores["content_dimensions"],
+                        "delivery_metrics": scores["delivery_metrics"],
+                        "session_trends": scores["session_trends"],
+                        "delivery_coaching": scores["delivery_coaching"],
+                        "generated_at": datetime.now(timezone.utc).isoformat(),
                     }
-                    ai_res = None
 
-                # ── COMBINE DETERMINISTIC METRICS + AI NARRATIVE ───────
-                full_report = {
-                    "overall_score": scores["overall_score"],
-                    "content_score": scores["content_score"],
-                    "technical_score": scores["technical_score"],
-                    "delivery_score": scores["delivery_score"],
-                    "clarity_score": scores["clarity_score"],
-                    "confidence_score": scores["confidence_score"],
-                    "evaluation_reliability": scores["evaluation_reliability"],
-                    "questions_total": scores["questions_total"],
-                    "questions_answered": scores["questions_answered"],
-                    "questions_skipped": scores["questions_skipped"],
-                    "completion_percentage": scores["completion_percentage"],
-                    "summary": narrative["summary"],
-                    "key_strengths": narrative["key_strengths"],
-                    "growth_areas": narrative["growth_areas"],
-                    "validated_skills": narrative.get("validated_skills") or scores.get("validated_skills", []),
-                    "skills_requiring_validation": narrative.get("skills_requiring_validation") or scores.get("skills_requiring_validation", []),
-                    "competency_breakdown": scores.get("competency_breakdown", {}),
-                    "interview_readiness_level": narrative.get("interview_readiness_level") or scores.get("interview_readiness_level", "Ready for technical rounds"),
-                    "technical_topics_to_revise": narrative.get("technical_topics_to_revise", []),
-                    "communication_recommendations": narrative.get("communication_recommendations", []),
-                    "recommendations": narrative.get("growth_areas", []) + narrative.get("communication_recommendations", []),
-                    "hiring_recommendation": narrative["hiring_recommendation"],
-                    "content_dimensions": scores["content_dimensions"],
-                    "delivery_metrics": scores["delivery_metrics"],
-                    "session_trends": scores["session_trends"],
-                    "delivery_coaching": scores["delivery_coaching"],
-                    "generated_at": datetime.now(timezone.utc).isoformat(),
-                }
-
-                # ── PERSIST IN NEON ───────────────────────────────────
-                cur.execute(
-                    """
-                    UPDATE interviews
-                    SET report = %s,
-                        overall_score = %s,
-                        category_scores = %s,
-                        status = 'completed'
-                    WHERE id = %s AND user_id = %s
-                    """,
-                    (
-                        json.dumps(full_report),
-                        scores["overall_score"],
-                        json.dumps({
-                            "technical": scores["technical_score"],
-                            "clarity": scores["clarity_score"],
-                            "confidence": scores["confidence_score"],
-                        }),
-                        session_id,
-                        user_id
+                    # ── PERSIST IN NEON ───────────────────────────────────
+                    cur.execute(
+                        """
+                        UPDATE interviews
+                        SET report = %s,
+                            overall_score = %s,
+                            category_scores = %s,
+                            status = 'completed',
+                            evaluation_status = 'completed'
+                        WHERE id = %s AND user_id = %s
+                        """,
+                        (
+                            json.dumps(full_report),
+                            scores["overall_score"],
+                            json.dumps({
+                                "technical": scores["technical_score"],
+                                "clarity": scores["clarity_score"],
+                                "confidence": scores["confidence_score"],
+                            }),
+                            session_id,
+                            user_id
+                        )
                     )
-                )
+
+        if ai_failed:
+            record_ai_usage("FINAL_REPORT", interview_id=session_id, user_id=user_id, status="unavailable", model="none", error=locals().get("ai_err_obj"))
+            raise AIServiceError("AI report synthesis is currently unavailable. Please retry.")
 
         if ai_res:
             record_ai_usage("FINAL_REPORT", result=ai_res, interview_id=session_id, user_id=user_id)
-        else:
-            record_ai_usage("FINAL_REPORT", interview_id=session_id, user_id=user_id, status="fallback", model="fallback/heuristic")
 
         return full_report
 

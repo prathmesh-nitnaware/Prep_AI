@@ -66,7 +66,7 @@ const Dashboard = () => {
       setUploadFeedback({ type: 'success', message: 'Resume uploaded and synced to vault.' });
       setTimeout(() => setUploadFeedback(null), 4000);
     } catch (err) {
-      setUploadFeedback({ type: 'error', message: 'Failed to upload resume. Please try again.' });
+      setUploadFeedback({ type: 'error', message: err?.error || 'Failed to upload resume. Please try again.' });
       setTimeout(() => setUploadFeedback(null), 4000);
     } finally {
       setIsUploading(false);

@@ -2,7 +2,7 @@
 
 ## 1. Executive Summary & Capabilities Inventory
 
-The **PrepAI Interview Voice Engine** provides real-time, deterministic analysis of verbal communication during mock interviews. It computes speaking rate (WPM), filler word frequency, and pause patterns directly in the client using the Web Speech API and Web Audio API.
+The **PrepAI Interview Voice Engine** provides real-time, deterministic analysis of verbal communication during mock interviews. It computes speaking rate (WPM), filler word frequency, and pause patterns directly in the client using the Web Speech API and Web Audio API. Voice telemetry stays client-side (only computed summary metrics are saved with the interview); optional combined audio/video WebM recording occurs only when the candidate explicitly enables recording consent, stored in authenticated owner-scoped private storage (`RECORDING_RETENTION_DAYS=30`; expired files are physically deleted on server startup, periodic cleanup sweeps, retrieval checks, or user/session deletion).
 
 ### Capability Status Classification
 
@@ -16,7 +16,7 @@ The **PrepAI Interview Voice Engine** provides real-time, deterministic analysis
 | **Pause Pattern Classification** | `IMPLEMENTED` | Natural thinking pauses vs prolonged silence (>3.5s) | Timestamp delta array |
 | **Observable Voice Coaching** | `IMPLEMENTED` | Rule-based coaching engine | Stored in PostgreSQL JSONB |
 | **Emotional / Stress Guessing** | `EXCLUDED BY DESIGN` | *Prohibited to maintain technical validity* | N/A |
-| **Audio File Upload / Storage** | `EXCLUDED BY DESIGN` | *Never uploaded or saved to disk* | N/A |
+| **Audio Telemetry vs. Optional Recording** | `TELEMETRY LOCAL / RECORDING OPT-IN` | *Voice telemetry is computed locally without raw audio upload; optional WebM recording uploads only with explicit opt-in consent and physical retention cleanup (`RECORDING_RETENTION_DAYS=30`)* | N/A |
 
 ---
 

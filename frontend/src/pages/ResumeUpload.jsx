@@ -4,6 +4,46 @@ import { UploadCloud, FileText, X, ArrowRight, Target, Loader2, AlertCircle, Spa
 import { api } from '../services/api';
 import './ResumeUpload.css';
 
+export const extractResumeUploadError = (err) => {
+  const payload = err?.response?.data && typeof err.response.data === 'object' ? err.response.data : err;
+  const status = err?.response?.status ?? payload?.status ?? null;
+  const backendError =
+    (typeof payload?.error === 'string' && payload.error.trim()) ||
+    (typeof payload?.message === 'string' && payload.message.trim()) ||
+    '';
+
+  if (payload?.ai_unavailable === true || status === 503) {
+    return backendError || 'AI resume evaluation is temporarily unavailable. Please try again in a moment.';
+  }
+
+  if (payload?.networkError || (!status && !err?.response)) {
+    return backendError && backendError !== 'Server error'
+      ? `Network error: ${backendError}. Please check your connection and try again.`
+      : 'Unable to reach the server. Please check your connection and try again.';
+  }
+
+  if (backendError) {
+    return backendError;
+  }
+
+  return 'Resume analysis failed. Please verify the document format.';
+};
+
+export const submitResumeAnalysis = async ({ file, targetRole, scoreResume = api.scoreResume, navigate }) => {
+  const formData = new FormData();
+  formData.append('resume', file);
+  formData.append('job_description', targetRole);
+
+  const response = await scoreResume(formData);
+  navigate('/resume/result', {
+    state: {
+      results: response,
+      job_role: targetRole,
+    },
+  });
+  return response;
+};
+
 const ResumeUpload = () => {
   const [file, setFile] = useState(null);
   const [targetRole, setTargetRole] = useState('');
@@ -13,12 +53,23 @@ const ResumeUpload = () => {
 
   const handleFileChange = (e) => {
     const selected = e.target.files[0];
-    if (selected && selected.type === 'application/pdf') {
-      setFile(selected);
-      setError(null);
-    } else {
-      setError('Please select a valid PDF file.');
+    if (!selected) return;
+    const ext = `.${(selected.name.split('.').pop() || '').toLowerCase()}`;
+    const validMime = [
+      'application/pdf',
+      'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+      'text/plain',
+    ].includes(selected.type);
+    if (!['.pdf', '.docx', '.txt'].includes(ext) && !validMime) {
+      setError('Invalid file type. Only PDF, DOCX, and TXT files are allowed.');
+      return;
     }
+    if (selected.size > 10 * 1024 * 1024) {
+      setError('File size exceeds the 10MB limit.');
+      return;
+    }
+    setFile(selected);
+    setError(null);
   };
 
   const handleUpload = async () => {
@@ -34,21 +85,11 @@ const ResumeUpload = () => {
     setLoading(true);
     setError(null);
 
-    const formData = new FormData();
-    formData.append('resume', file);
-    formData.append('job_description', targetRole);
-
     try {
-      const response = await api.scoreResume(formData);
-      navigate('/resume/result', {
-        state: {
-          results: response,
-          job_role: targetRole,
-        },
-      });
+      await submitResumeAnalysis({ file, targetRole, scoreResume: api.scoreResume, navigate });
     } catch (err) {
       console.error('Upload/Processing Error:', err);
-      setError(err.response?.data?.error || 'Resume analysis failed. Please verify the document format.');
+      setError(extractResumeUploadError(err));
     } finally {
       setLoading(false);
     }
@@ -98,11 +139,11 @@ const ResumeUpload = () => {
           {!file ? (
             <label className="resume-dropzone">
               <UploadCloud size={36} className="dropzone-icon" />
-              <span className="dropzone-primary-text">Click to browse or drag PDF here</span>
-              <span className="dropzone-secondary-text">PDF format only (Max 5MB)</span>
+              <span className="dropzone-primary-text">Click to browse or drag resume here</span>
+              <span className="dropzone-secondary-text">PDF, DOCX, or TXT format (Max 10MB)</span>
               <input
                 type="file"
-                accept=".pdf"
+                accept=".pdf,.docx,.txt"
                 style={{ display: 'none' }}
                 onChange={handleFileChange}
                 disabled={loading}

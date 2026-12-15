@@ -6,6 +6,7 @@ from extensions import get_db, dict_cursor
 
 
 def create_user(name: str, email: str, password: str) -> dict:
+    clean_email = str(email or "").strip().lower()
     hashed = generate_password_hash(password)
     with get_db() as conn:
         with dict_cursor(conn) as cur:
@@ -15,15 +16,26 @@ def create_user(name: str, email: str, password: str) -> dict:
                 VALUES (%s, %s, %s, 'candidate', TRUE, TRUE, NOW(), NULL, 0, FALSE)
                 RETURNING id, name, email, role, is_verified, email_verified, onboarding_completed
                 """,
-                (name, email, hashed)
+                (name, clean_email, hashed)
             )
             return dict(cur.fetchone())
 
 
 def get_user_by_email(email: str) -> dict | None:
+    clean_email = str(email or "").strip().lower()
+    if not clean_email:
+        return None
     with get_db() as conn:
         with dict_cursor(conn) as cur:
-            cur.execute("SELECT * FROM users WHERE email = %s", (email,))
+            cur.execute(
+                """
+                SELECT * FROM users
+                WHERE email = %s OR LOWER(TRIM(email)) = LOWER(TRIM(%s))
+                ORDER BY (LOWER(TRIM(COALESCE(role, 'candidate'))) = 'admin') DESC, created_at ASC
+                LIMIT 1
+                """,
+                (clean_email, clean_email),
+            )
             row = cur.fetchone()
             return dict(row) if row else None
 

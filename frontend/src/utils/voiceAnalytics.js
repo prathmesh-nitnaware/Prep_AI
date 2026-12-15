@@ -8,7 +8,7 @@
  * 2. WPM uses actual speaking duration (excluding silence/prolonged pauses) for true articulation pace.
  * 3. ZERO psychological or emotional inferences (no claims of insecurity, nervousness, or low confidence).
  * 4. Hardware resilience: Missing or denied microphone handles typed fallback cleanly without score penalties.
- * 5. All audio analysis is performed in-memory via Web Audio API; zero audio is recorded or persisted.
+ * 5. All voice telemetry is computed in-memory via Web Audio API; optional session recording only occurs with explicit user consent.
  */
 
 export const VOICE_CONFIG = {
@@ -178,20 +178,22 @@ export class VoiceAnalyticsEngine {
 
   /**
    * Computes comprehensive objective voice communication metrics from transcript and session timing.
+   * Only marks voice_available=true when microphone monitoring is active and a voice session ran.
    */
-  computeMetrics(transcript, customDurationMs = null) {
+  computeMetrics(transcript, customDurationMs = null, voiceUsed = null) {
     const rawText = (transcript || "").trim();
     const words = rawText.length > 0 ? rawText.split(/\s+/).filter(w => w.length > 0) : [];
     const wordCount = words.length;
+    const isVoiceSessionActive = this.voiceAvailability === "available" && Boolean(this.startTime || customDurationMs) && (voiceUsed !== false);
 
-    // Handle missing audio / zero input
-    if (wordCount === 0 && !this.startTime && !customDurationMs) {
+    // Handle missing audio / typed-only input / zero input
+    if (!isVoiceSessionActive || wordCount === 0) {
       return {
         voice_available: false,
         voice_availability: this.voiceAvailability,
         words_spoken: 0,
         wpm: 0,
-        pace_rating: "No Audio Input",
+        pace_rating: "Not Recorded",
         filler_word_count: 0,
         filler_word_rate_pct: 0.0,
         detected_fillers: {},
@@ -201,7 +203,7 @@ export class VoiceAnalyticsEngine {
         total_duration_ms: 0,
         speaking_duration_ms: 0,
         silence_duration_ms: 0,
-        coaching_tips: ["No audio or transcript detected. Type or speak an answer to receive communication feedback."],
+        coaching_tips: [],
       };
     }
 

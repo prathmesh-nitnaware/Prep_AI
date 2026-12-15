@@ -31,7 +31,7 @@ def migrate_admin():
 
     # Map MongoDB fields → Neon columns
     name          = admin.get("name", "Admin")
-    email         = admin.get("email")
+    email         = str(admin.get("email", "")).strip().lower()
     password_hash = admin.get("password", "")    # already hashed by werkzeug
     role          = "admin"
     is_verified   = True
@@ -59,8 +59,7 @@ def migrate_admin():
             new_id = cur.fetchone()[0]
 
     print("[DONE] Admin migrated successfully! Neon ID: " + str(new_id))
-    print("   Email:    " + email)
-    print("   Password: admin123  (unchanged from MongoDB)")
+    print("   Password: (preserved existing hashed password from source database)")
 
 if __name__ == "__main__":
     migrate_admin()

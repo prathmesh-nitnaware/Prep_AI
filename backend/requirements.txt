@@ -4,6 +4,7 @@ python-dotenv
 gunicorn
 pyjwt
 werkzeug
+google-auth
 google-genai
 pymupdf
 ollama
