@@ -242,33 +242,61 @@ def _default_languages():
     ]
 
 
-def test_public_challenges_strip_hidden_test_cases_and_block_unverified(judge_env, monkeypatch):
+def test_public_challenges_strip_hidden_test_cases_and_coding_skips_judge0(judge_env, monkeypatch):
     res = judge_env["client"].get("/api/coding/challenges", headers=judge_env["h1"])
     assert res.status_code == 200
     items = res.get_json()
     dsa1 = next(c for c in items if c["id"] == "dsa_1")
     dsa11 = next(c for c in items if c["id"] == "dsa_11")
     assert "test_cases" not in dsa1
-    assert dsa1["execution_available"] is True
-    assert dsa1["test_case_count"] == 4
-    assert dsa11["execution_available"] is False
-    assert dsa11["test_case_count"] == 0
+    assert dsa1["analysis_available"] is True
+    assert dsa11["analysis_available"] is True
 
+    # Ensure Coding Dojo route works without JUDGE0_API_URL and never invokes Judge0 HTTP calls
     called = []
+    monkeypatch.delenv("JUDGE0_API_URL", raising=False)
+    monkeypatch.setattr(Config, "JUDGE0_API_URL", "")
     monkeypatch.setattr(judge_mod.requests, "get", lambda *a, **k: called.append("get"))
     monkeypatch.setattr(judge_mod.requests, "post", lambda *a, **k: called.append("post"))
 
-    unavail_resp = judge_env["client"].post(
+    def ai_ok(prompt, request_type, validator, **kwargs):
+        data = validator({
+            "correctness_status": "likely_correct",
+            "logical_correctness": "Sound logic.",
+            "potential_bugs": [],
+            "edge_cases": ["Empty input"],
+            "time_complexity": "O(n)",
+            "space_complexity": "O(n)",
+            "code_quality": "Clean.",
+            "clarity_score": 8,
+            "confidence_score": 9,
+            "uncertainty_note": "",
+            "feedback": "Clean solution structure.",
+            "suggestions": ["Consider adding type annotations."],
+            "corrected_approach": "Optimal.",
+        })
+        return AIResult(
+            data=data,
+            usage=TokenUsage(input_tokens=50, output_tokens=20, total_tokens=70),
+            latency_ms=10, provider_latency_ms=8, retry_delay_ms=0, retry_count=0,
+            model_used="gemini-test", prompt_version="coding_evaluation_v2", provider="gemini", status="success",
+        )
+
+    monkeypatch.setattr(coding_routes.gemini_service, "execute_structured_request", ai_ok)
+    resp = judge_env["client"].post(
         "/api/coding/submit",
         headers=judge_env["h1"],
         json={"challenge_id": "dsa_11", "code": "def twoSum(n, t): return [0, 1]", "language": "python", "action": "submit"},
     )
-    assert unavail_resp.status_code == 400
-    assert unavail_resp.get_json()["execution_unavailable"] is True
+    assert resp.status_code == 200
+    assert resp.get_json()["execution_performed"] is False
+    assert resp.get_json()["leaderboard_awarded"] is False
     assert called == []
 
 
 def test_successful_judge0_polling_and_normalized_output(judge_env, monkeypatch):
+    from routes.coding_data import CHALLENGES
+    dsa_1 = next(c for c in CHALLENGES if c["id"] == "dsa_1")
     observed = {"posts": [], "polls": [], "headers": []}
     expected_outputs = ["[0,1]\r\n", "[1, 2]\n", "[0, 1]", "[2, 4] "]
     token_seq = iter(["tok-1", "tok-2", "tok-3", "tok-4"])
@@ -308,14 +336,7 @@ def test_successful_judge0_polling_and_normalized_output(judge_env, monkeypatch)
     monkeypatch.setattr(judge_mod.requests, "get", fake_get)
     monkeypatch.setattr(judge_mod.requests, "post", fake_post)
 
-    # 1. action="run" passes all 4 tests, does NOT insert into coding_submissions
-    run_resp = judge_env["client"].post(
-        "/api/coding/submit",
-        headers=judge_env["h1"],
-        json={"challenge_id": "dsa_1", "code": "def twoSum(nums, target):\n    return [0, 1]", "language": "python", "action": "run"},
-    )
-    assert run_resp.status_code == 200
-    body = run_resp.get_json()
+    body = judge_mod.judge0_service.execute_challenge("def twoSum(nums, target):\n    return [0, 1]", "python", dsa_1)
     assert body["success"] is True
     assert body["execution_status"] == "accepted"
     assert body["passed_tests"] == 4
@@ -326,209 +347,88 @@ def test_successful_judge0_polling_and_normalized_output(judge_env, monkeypatch)
     assert body["test_results"][0]["hidden"] is False
     assert body["test_results"][1]["hidden"] is True
     assert "expected_output" not in body["test_results"][1]
-    assert len(judge_env["store"]["coding_submissions"]) == 0
     assert len(observed["posts"]) == 4
 
-    # 2. action="submit" twice on same challenge counts leaderboard DISTINCT once (+500 PTS)
-    for _ in range(2):
-        token_seq = iter(["tok-1", "tok-2", "tok-3", "tok-4"])
-        poll_state.clear()
-        sub_resp = judge_env["client"].post(
-            "/api/coding/submit",
-            headers=judge_env["h1"],
-            json={"challenge_id": "dsa_1", "code": "def twoSum(nums, target):\n    return [0, 1]", "language": "python", "action": "submit"},
-        )
-        assert sub_resp.status_code == 200
-        assert sub_resp.get_json()["success"] is True
 
-    assert len(judge_env["store"]["coding_submissions"]) == 2
-    lb = judge_env["client"].get("/api/coding/leaderboard", headers=judge_env["h1"])
-    assert lb.status_code == 200
-    assert lb.get_json() == [{"name": "Alice Coder", "challenges_solved": 1, "score": 500}]
+def test_wrong_answer_and_compilation_error_and_re_tle_judge0_unit(judge_env, monkeypatch):
+    from routes.coding_data import CHALLENGES
+    dsa_1 = next(c for c in CHALLENGES if c["id"] == "dsa_1")
+    dsa_8 = next(c for c in CHALLENGES if c["id"] == "dsa_8")
 
-
-def test_wrong_answer_gives_no_leaderboard_reward(judge_env, monkeypatch):
-    def fake_get(url, headers=None, params=None, timeout=None):
+    def fake_get_wrong(url, headers=None, params=None, timeout=None):
         if url.endswith("/languages"):
             return _MockResponse(200, _default_languages())
-        return _MockResponse(200, {
-            "status": {"id": 3, "description": "Accepted"},
-            "stdout": "[9, 9]",
-            "time": "0.010",
-            "memory": 3000,
-        })
+        return _MockResponse(200, {"status": {"id": 3, "description": "Accepted"}, "stdout": "[9, 9]", "time": "0.010", "memory": 3000})
 
-    monkeypatch.setattr(judge_mod.requests, "get", fake_get)
+    monkeypatch.setattr(judge_mod.requests, "get", fake_get_wrong)
     monkeypatch.setattr(judge_mod.requests, "post", lambda *a, **k: _MockResponse(201, {"token": "t-wrong"}))
+    wa = judge_mod.judge0_service.execute_challenge("def twoSum(n, t): return [9, 9]", "python", dsa_1)
+    assert wa["success"] is False and wa["execution_status"] == "wrong_answer" and wa["passed_tests"] == 0
 
-    resp = judge_env["client"].post(
-        "/api/coding/submit",
-        headers=judge_env["h2"],
-        json={"challenge_id": "dsa_1", "code": "def twoSum(n, t): return [9, 9]", "language": "python", "action": "submit"},
-    )
-    assert resp.status_code == 200
-    body = resp.get_json()
-    assert body["success"] is False
-    assert body["execution_status"] == "wrong_answer"
-    assert body["passed_tests"] == 0
-    assert body["total_tests"] == 4
-
-    lb = judge_env["client"].get("/api/coding/leaderboard", headers=judge_env["h2"])
-    assert lb.get_json() == []
-
-
-def test_compilation_error_stops_early_and_returns_details(judge_env, monkeypatch):
     post_count = 0
 
-    def fake_get(url, headers=None, params=None, timeout=None):
+    def fake_get_ce(url, headers=None, params=None, timeout=None):
         if url.endswith("/languages"):
             return _MockResponse(200, _default_languages())
-        return _MockResponse(200, {
-            "status": {"id": 6, "description": "Compilation Error"},
-            "compile_output": "main.cpp:4:12: error: expected ';' before '}' token",
-            "time": "0.000",
-            "memory": 0,
-        })
+        return _MockResponse(200, {"status": {"id": 6, "description": "Compilation Error"}, "compile_output": "error: expected ';'", "time": "0.000", "memory": 0})
 
-    def fake_post(*a, **k):
+    def fake_post_ce(*a, **k):
         nonlocal post_count
         post_count += 1
         return _MockResponse(201, {"token": f"t-ce-{post_count}"})
 
-    monkeypatch.setattr(judge_mod.requests, "get", fake_get)
-    monkeypatch.setattr(judge_mod.requests, "post", fake_post)
+    monkeypatch.setattr(judge_mod.requests, "get", fake_get_ce)
+    monkeypatch.setattr(judge_mod.requests, "post", fake_post_ce)
+    ce = judge_mod.judge0_service.execute_challenge("int main() { return 0 }", "cpp", dsa_1)
+    assert ce["success"] is False and ce["execution_status"] == "compilation_error" and post_count == 1
 
-    resp = judge_env["client"].post(
-        "/api/coding/submit",
-        headers=judge_env["h1"],
-        json={"challenge_id": "dsa_1", "code": "int main() { return 0 }", "language": "cpp", "action": "submit"},
+    monkeypatch.setattr(
+        judge_mod.requests,
+        "get",
+        lambda u, **k: _MockResponse(200, _default_languages()) if u.endswith("/languages") else _MockResponse(200, {"status": {"id": 11, "description": "Runtime Error (NZEC)"}, "stderr": "ZeroDivisionError"}),
     )
-    assert resp.status_code == 200
-    body = resp.get_json()
-    assert body["success"] is False
-    assert body["execution_status"] == "compilation_error"
-    assert "expected ';'" in body["compilation_error"]
-    assert post_count == 1  # Compilation errors halt remaining hidden cases
-    assert judge_env["client"].get("/api/coding/leaderboard", headers=judge_env["h1"]).get_json() == []
+    re_res = judge_mod.judge0_service.execute_challenge("def climbStairs(n): return 1 // 0", "python", dsa_8)
+    assert re_res["execution_status"] == "runtime_error" and "ZeroDivisionError" in re_res["runtime_error"]
 
-
-def test_runtime_error_and_time_limit_exceeded(judge_env, monkeypatch):
-    # Runtime Error (status_id=11)
-    def fake_get_re(url, **k):
-        if url.endswith("/languages"):
-            return _MockResponse(200, _default_languages())
-        return _MockResponse(200, {
-            "status": {"id": 11, "description": "Runtime Error (NZEC)"},
-            "stderr": "ZeroDivisionError: division by zero",
-            "time": "0.011",
-            "memory": 3100,
-        })
-
-    monkeypatch.setattr(judge_mod.requests, "get", fake_get_re)
-    monkeypatch.setattr(judge_mod.requests, "post", lambda *a, **k: _MockResponse(201, {"token": "t-re"}))
-
-    re_resp = judge_env["client"].post(
-        "/api/coding/submit",
-        headers=judge_env["h1"],
-        json={"challenge_id": "dsa_8", "code": "def climbStairs(n): return 1 // 0", "language": "python", "action": "run"},
+    monkeypatch.setattr(
+        judge_mod.requests,
+        "get",
+        lambda u, **k: _MockResponse(200, _default_languages()) if u.endswith("/languages") else _MockResponse(200, {"status": {"id": 5, "description": "Time Limit Exceeded"}}),
     )
-    assert re_resp.status_code == 200
-    re_body = re_resp.get_json()
-    assert re_body["success"] is False
-    assert re_body["execution_status"] == "runtime_error"
-    assert "ZeroDivisionError" in re_body["runtime_error"]
+    tle = judge_mod.judge0_service.execute_challenge("def climbStairs(n): pass", "python", dsa_8)
+    assert tle["timed_out"] is True and tle["execution_status"] == "time_limit_exceeded"
 
-    # Time Limit Exceeded (status_id=5)
-    def fake_get_tle(url, **k):
-        if url.endswith("/languages"):
-            return _MockResponse(200, _default_languages())
-        return _MockResponse(200, {
-            "status": {"id": 5, "description": "Time Limit Exceeded"},
-            "time": "2.000",
-            "memory": 5120,
-        })
 
-    monkeypatch.setattr(judge_mod.requests, "get", fake_get_tle)
-    tle_resp = judge_env["client"].post(
-        "/api/coding/submit",
-        headers=judge_env["h1"],
-        json={"challenge_id": "dsa_8", "code": "def climbStairs(n):\n    while True: pass", "language": "python", "action": "submit"},
+def test_judge0_service_errors_and_timeouts_direct(judge_env, monkeypatch):
+    from routes.coding_data import CHALLENGES
+    dsa_1 = next(c for c in CHALLENGES if c["id"] == "dsa_1")
+
+    monkeypatch.setattr(
+        judge_mod.requests,
+        "get",
+        lambda u, **k: _MockResponse(200, _default_languages()) if u.endswith("/languages") else _MockResponse(200, {"status": {"id": 2, "description": "Processing"}}),
     )
-    assert tle_resp.status_code == 200
-    tle_body = tle_resp.get_json()
-    assert tle_body["success"] is False
-    assert tle_body["timed_out"] is True
-    assert tle_body["execution_status"] == "time_limit_exceeded"
-    assert judge_env["client"].get("/api/coding/leaderboard", headers=judge_env["h1"]).get_json() == []
-
-
-def test_polling_timeout_returns_504_without_persisting(judge_env, monkeypatch):
-    def fake_get(url, **k):
-        if url.endswith("/languages"):
-            return _MockResponse(200, _default_languages())
-        return _MockResponse(200, {"status": {"id": 2, "description": "Processing"}})
-
-    monkeypatch.setattr(judge_mod.requests, "get", fake_get)
     monkeypatch.setattr(judge_mod.requests, "post", lambda *a, **k: _MockResponse(201, {"token": "t-slow"}))
-
-    resp = judge_env["client"].post(
-        "/api/coding/submit",
-        headers=judge_env["h1"],
-        json={"challenge_id": "dsa_1", "code": "def twoSum(n, t): return [0, 1]", "language": "python", "action": "submit"},
-    )
-    assert resp.status_code == 504
-    assert resp.get_json()["execution_timeout"] is True
-    assert len(judge_env["store"]["coding_submissions"]) == 0
-
-
-def test_judge0_api_unavailable_and_rate_limit_redact_secrets(judge_env, monkeypatch):
-    def fake_get_down(url, **k):
-        raise requests.RequestException("Internal Docker network timeout on http://judge0-server:2358/languages")
-
-    monkeypatch.setattr(judge_mod.requests, "get", fake_get_down)
-    down_resp = judge_env["client"].post(
-        "/api/coding/submit",
-        headers=judge_env["h1"],
-        json={"challenge_id": "dsa_1", "code": "def twoSum(n, t): return [0, 1]", "language": "python", "action": "submit"},
-    )
-    assert down_resp.status_code == 503
-    down_body = down_resp.get_json()
-    assert down_body["sandbox_unavailable"] is True
-    assert "judge0-server" not in down_body["error"]
-    assert len(judge_env["store"]["coding_submissions"]) == 0
+    with pytest.raises(judge_mod.Judge0PollTimeoutError):
+        judge_mod.judge0_service.execute_challenge("def twoSum(n, t): return [0, 1]", "python", dsa_1)
 
     judge_mod.clear_language_cache()
+    monkeypatch.setattr(judge_mod.requests, "get", lambda *a, **k: (_ for _ in ()).throw(requests.RequestException("internal-host")))
+    with pytest.raises(judge_mod.Judge0UnavailableError):
+        judge_mod.judge0_service.get_language_id("python")
+
     monkeypatch.setattr(judge_mod.requests, "get", lambda u, **k: _MockResponse(200, _default_languages()))
-    monkeypatch.setattr(judge_mod.requests, "post", lambda *a, **k: _MockResponse(429, {"message": "Too many requests"}))
+    monkeypatch.setattr(judge_mod.requests, "post", lambda *a, **k: _MockResponse(429, {}))
+    with pytest.raises(judge_mod.Judge0RateLimitError):
+        judge_mod.judge0_service.submit_submission("print(1)", 71)
 
-    rl_resp = judge_env["client"].post(
-        "/api/coding/submit",
-        headers=judge_env["h1"],
-        json={"challenge_id": "dsa_1", "code": "def twoSum(n, t): return [0, 1]", "language": "python", "action": "submit"},
-    )
-    assert rl_resp.status_code == 429
-    assert rl_resp.get_json()["rate_limited"] is True
-    assert len(judge_env["store"]["coding_submissions"]) == 0
-
-
-def test_invalid_language_and_missing_credentials(judge_env, monkeypatch):
-    bad_lang = judge_env["client"].post(
-        "/api/coding/submit",
-        headers=judge_env["h1"],
-        json={"challenge_id": "dsa_1", "code": "puts 1", "language": "ruby", "action": "submit"},
-    )
-    assert bad_lang.status_code == 400
+    with pytest.raises(ValueError):
+        judge_mod.judge0_service.get_language_id("ruby")
 
     monkeypatch.delenv("JUDGE0_API_URL", raising=False)
     monkeypatch.setattr(Config, "JUDGE0_API_URL", "")
-    missing_cfg = judge_env["client"].post(
-        "/api/coding/submit",
-        headers=judge_env["h1"],
-        json={"challenge_id": "dsa_1", "code": "def twoSum(n, t): return [0, 1]", "language": "python", "action": "submit"},
-    )
-    assert missing_cfg.status_code == 503
-    assert missing_cfg.get_json()["sandbox_unavailable"] is True
-    assert len(judge_env["store"]["coding_submissions"]) == 0
+    with pytest.raises(judge_mod.Judge0ConfigError):
+        judge_mod.judge0_service.submit_submission("print(1)", 71)
 
 
 def test_per_process_limits_mode_adjusts_rlimit_as_for_js_and_java(judge_env, monkeypatch):
@@ -579,7 +479,7 @@ def test_judge0_auth_token_header_and_401_403_redaction(judge_env, monkeypatch, 
     monkeypatch.setattr(judge_mod.requests, "get", fake_get)
     monkeypatch.setattr(judge_mod.requests, "post", fake_post)
 
-    # 1. Token absent -> no X-Auth-Token sent (preserves local Docker compatibility)
+    # 1. Token absent -> no X-Auth-Token sent
     res_no_auth = judge_mod.judge0_service.execute_challenge(
         "def twoSum(n, t): return [0, 1]",
         "python",
@@ -604,7 +504,7 @@ def test_judge0_auth_token_header_and_401_403_redaction(judge_env, monkeypatch, 
     assert len(seen_get_headers) >= 2 and len(seen_post_headers) == 1
     assert all(h.get("X-Auth-Token") == secret_tok for h in seen_get_headers + seen_post_headers)
 
-    # 3. HTTP 401 / 403 -> handled safely as 503 sandbox_unavailable without leaking token in body or logs
+    # 3. HTTP 401 / 403 -> raises Judge0ConfigError without leaking secret
     for status_code in (401, 403):
         judge_mod.clear_language_cache()
         caplog.clear()
@@ -613,17 +513,10 @@ def test_judge0_auth_token_header_and_401_403_redaction(judge_env, monkeypatch, 
             "get",
             lambda u, **k: _MockResponse(status_code, {"error": f"unauthorized {secret_tok}"}),
         )
-        resp = judge_env["client"].post(
-            "/api/coding/submit",
-            headers=judge_env["h1"],
-            json={"challenge_id": "dsa_1", "code": "def twoSum(n, t): return [0, 1]", "language": "python", "action": "submit"},
-        )
-        assert resp.status_code == 503
-        body = resp.get_json()
-        assert body["sandbox_unavailable"] is True
-        assert secret_tok not in resp.get_data(as_text=True)
+        with pytest.raises(judge_mod.Judge0ConfigError) as exc_info:
+            judge_mod.judge0_service.get_language_id("python")
+        assert secret_tok not in str(exc_info.value)
         assert secret_tok not in caplog.text
-        assert len(judge_env["store"]["coding_submissions"]) == 0
 
     # 4. Placeholder token rejected before outbound HTTP requests
     judge_mod.clear_language_cache()
@@ -633,10 +526,5 @@ def test_judge0_auth_token_header_and_401_403_redaction(judge_env, monkeypatch, 
         "get",
         lambda *a, **k: (_ for _ in ()).throw(AssertionError("HTTP call must not run for placeholder token")),
     )
-    placeholder_resp = judge_env["client"].post(
-        "/api/coding/submit",
-        headers=judge_env["h1"],
-        json={"challenge_id": "dsa_1", "code": "def twoSum(n, t): return [0, 1]", "language": "python", "action": "submit"},
-    )
-    assert placeholder_resp.status_code == 503
-    assert placeholder_resp.get_json()["sandbox_unavailable"] is True
+    with pytest.raises(judge_mod.Judge0ConfigError):
+        judge_mod.judge0_service.get_language_id("python")

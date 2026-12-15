@@ -49,19 +49,14 @@ async function loadCodingDojoModule() {
 
 const { extractCodingError, normalizeCodingResult, CodingResultsView } = await loadCodingDojoModule();
 
-test('extractCodingError surfaces 429, 504, 503 sandbox/AI, 400 validation, and network errors accurately', () => {
+test('extractCodingError surfaces 429, 503 AI unavailable, 400 validation, and network errors accurately', () => {
   assert.equal(
-    extractCodingError({ status: 429, rate_limited: true, error: 'Code execution rate limit exceeded.' }),
-    'Code execution rate limit exceeded.'
+    extractCodingError({ status: 429, rate_limited: true, error: 'AI analysis rate limit exceeded.' }),
+    'AI analysis rate limit exceeded.'
   );
   assert.equal(
-    extractCodingError({ status: 504, execution_timeout: true, error: 'Code execution timed out.' }),
-    'Code execution timed out.'
-  );
-  assert.match(extractCodingError({ status: 503, sandbox_unavailable: true }), /sandbox.*unavailable/i);
-  assert.equal(
-    extractCodingError({ status: 503, ai_unavailable: true, error: 'AI code evaluation is temporarily unavailable.' }),
-    'AI code evaluation is temporarily unavailable.'
+    extractCodingError({ status: 503, ai_unavailable: true, error: 'AI code analysis is temporarily unavailable.' }),
+    'AI code analysis is temporarily unavailable.'
   );
   assert.match(extractCodingError({ status: 503, ai_unavailable: true }), /temporarily unavailable/i);
   assert.equal(
@@ -74,41 +69,32 @@ test('extractCodingError surfaces 429, 504, 503 sandbox/AI, 400 validation, and 
   );
 });
 
-test('normalizeCodingResult maps execution fields and suggestions while preserving zero scores', () => {
-  const withExecution = normalizeCodingResult({
-    success: true,
-    execution_status: 'accepted',
-    passed_tests: 4,
-    total_tests: 4,
-    execution_time_s: 0.024,
-    compilation_error: null,
-    runtime_error: null,
-    timed_out: false,
-    test_results: [{ case: 1, hidden: false, passed: true, status: 'Accepted' }],
+test('normalizeCodingResult maps DSA AI analysis fields while preserving zero scores and refusing execution claims', () => {
+  const analysis = normalizeCodingResult({
+    analysis_mode: 'ai_static_analysis',
+    execution_performed: true,
+    correctness_status: 'likely_correct',
+    logical_correctness: 'Uses single-pass hash map.',
+    potential_bugs: [],
+    edge_cases: ['Empty array'],
+    time_complexity: 'O(n)',
+    space_complexity: 'O(n)',
+    code_quality: 'Clean structure.',
     clarity_score: 0,
     confidence_score: 0,
-    feedback: 'Passes all tests.',
-    suggestions: ['Handle empty input'],
+    feedback: 'Sound logic.',
+    suggestions: ['Handle empty array'],
+    corrected_approach: 'Optimal as written.',
   });
-  assert.equal(withExecution.success, true);
-  assert.equal(withExecution.execution_status, 'accepted');
-  assert.equal(withExecution.passed_tests, 4);
-  assert.equal(withExecution.total_tests, 4);
-  assert.equal(withExecution.execution_time_s, 0.024);
-  assert.equal(withExecution.clarity_score, 0);
-  assert.equal(withExecution.confidence_score, 0);
-
-  const withSuggestions = normalizeCodingResult({
-    success: false,
-    clarity_score: 0,
-    confidence_score: 0,
-    feedback: 'Missing base case.',
-    suggestions: ['Check empty array input', 'Avoid nested loop'],
-  });
-  assert.equal(withSuggestions.success, false);
-  assert.equal(withSuggestions.clarity_score, 0);
-  assert.equal(withSuggestions.confidence_score, 0);
-  assert.deepEqual(withSuggestions.suggestions, ['Check empty array input', 'Avoid nested loop']);
+  assert.equal(analysis.execution_performed, false);
+  assert.equal(analysis.leaderboard_awarded, false);
+  assert.equal(analysis.correctness_status, 'likely_correct');
+  assert.equal(analysis.time_complexity, 'O(n)');
+  assert.equal(analysis.space_complexity, 'O(n)');
+  assert.deepEqual(analysis.edge_cases, ['Empty array']);
+  assert.equal(analysis.clarity_score, 0);
+  assert.equal(analysis.confidence_score, 0);
+  assert.equal(analysis.is_uncertain, true);
 
   const withLegacyImprovements = normalizeCodingResult({
     success: true,
@@ -119,9 +105,8 @@ test('normalizeCodingResult maps execution fields and suggestions while preservi
   });
   assert.deepEqual(withLegacyImprovements.suggestions, ['Add type hints']);
 
-  // Booleans must NOT coerce to 1/0 scores
   const boolScore = normalizeCodingResult({
-    success: true,
+    correctness_status: 'likely_correct',
     clarity_score: true,
     confidence_score: false,
     feedback: 'Ok',
@@ -130,97 +115,73 @@ test('normalizeCodingResult maps execution fields and suggestions while preservi
   assert.equal(boolScore.confidence_score, null);
 });
 
-test('CodingResultsView renders Judge0 test execution results, compilation errors, and legacy AI review mode', () => {
-  const execPassHtml = renderToStaticMarkup(
+test('CodingResultsView renders structured DSA AI analysis, uncertainty, zero scores, and disclaimer without execution claims', () => {
+  const soundHtml = renderToStaticMarkup(
     React.createElement(CodingResultsView, {
       submissionError: null,
       result: normalizeCodingResult({
-        success: true,
-        execution_status: 'accepted',
-        passed_tests: 4,
-        total_tests: 4,
-        execution_time_s: 0.015,
-        test_results: [
-          { case: 1, hidden: false, passed: true, status: 'Accepted' },
-          { case: 2, hidden: true, passed: true, status: 'Accepted' },
-        ],
+        correctness_status: 'likely_correct',
+        logical_correctness: 'Single-pass dictionary tracks seen indices cleanly.',
+        potential_bugs: [],
+        edge_cases: ['Duplicate elements', 'Negative numbers'],
+        time_complexity: 'O(n)',
+        space_complexity: 'O(n)',
+        code_quality: 'Idiomatic Python with clear naming.',
         clarity_score: 9,
-        confidence_score: 8,
-        feedback: 'Clean O(N) solution.',
-        suggestions: ['Validate edge cases'],
-      }),
-    })
-  );
-  assert.match(execPassHtml, /All Tests Passed \(4\/4\)/);
-  assert.match(execPassHtml, /TEST_CASES/);
-  assert.match(execPassHtml, />4\/4</);
-  assert.match(execPassHtml, /0\.015s/);
-  assert.match(execPassHtml, /Case #1 \(Sample\): Accepted/);
-  assert.match(execPassHtml, /Case #2 \(Hidden\): Accepted/);
-
-  const ceFailHtml = renderToStaticMarkup(
-    React.createElement(CodingResultsView, {
-      submissionError: null,
-      result: normalizeCodingResult({
-        success: false,
-        execution_status: 'compilation_error',
-        passed_tests: 0,
-        total_tests: 4,
-        compilation_error: 'SyntaxError: invalid syntax',
-        execution_time_s: 0,
-        clarity_score: null,
-        confidence_score: null,
-        feedback: 'Unavailable',
-        suggestions: [],
-      }),
-    })
-  );
-  assert.match(ceFailHtml, /Compilation Error/);
-  assert.match(ceFailHtml, /SyntaxError: invalid syntax/);
-
-  const passHtml = renderToStaticMarkup(
-    React.createElement(CodingResultsView, {
-      submissionError: null,
-      result: normalizeCodingResult({
-        success: true,
-        clarity_score: 9,
-        confidence_score: 8,
-        feedback: 'Optimal O(N) hash map approach.',
+        confidence_score: 9,
+        feedback: 'Strong linear-time solution.',
         suggestions: ['Validate non-empty input'],
+        corrected_approach: 'No major changes needed.',
       }),
     })
   );
-  assert.match(passHtml, /AI Review Passed/);
-  assert.match(passHtml, /no live runtime test execution occurred/i);
-  assert.doesNotMatch(passHtml, /All logic tests passed successfully/i);
-  assert.match(passHtml, /Validate non-empty input/);
-  assert.match(passHtml, />9\/10</);
+  assert.match(soundHtml, /AI Static Analysis: Logically Sound/);
+  assert.match(soundHtml, /Code was not executed or verified against runtime test cases/i);
+  assert.match(soundHtml, /TIME_COMPLEXITY/);
+  assert.match(soundHtml, /SPACE_COMPLEXITY/);
+  assert.match(soundHtml, /O\(n\)/);
+  assert.match(soundHtml, /Duplicate elements/);
+  assert.match(soundHtml, /Idiomatic Python/);
+  assert.match(soundHtml, /Validate non-empty input/);
+  assert.match(soundHtml, /No major changes needed\./);
+  assert.match(soundHtml, />9\/10</);
+  assert.doesNotMatch(soundHtml, /All Tests Passed/);
 
-  const zeroFailHtml = renderToStaticMarkup(
+  const uncertainZeroHtml = renderToStaticMarkup(
     React.createElement(CodingResultsView, {
       submissionError: null,
       result: normalizeCodingResult({
-        success: false,
+        correctness_status: 'uncertain',
+        logical_correctness: 'Helper behavior is undefined statically.',
+        potential_bugs: ['Possible index error on empty slice'],
+        edge_cases: ['n = 0'],
+        time_complexity: 'O(n^2)',
+        space_complexity: 'O(1)',
+        code_quality: 'Incomplete implementation.',
         clarity_score: 0,
         confidence_score: 0,
-        feedback: 'Empty logic.',
+        uncertainty_note: 'Missing helper definition prevents full verification.',
+        feedback: 'Incomplete logic.',
         suggestions: [],
+        corrected_approach: 'Define base case when n == 0.',
       }),
     })
   );
-  assert.match(zeroFailHtml, /Revision Suggested/);
-  assert.match(zeroFailHtml, />0\/10</);
-  assert.match(zeroFailHtml, /No additional optimizations suggested\./);
+  assert.match(uncertainZeroHtml, /AI Static Analysis: Uncertain Correctness/);
+  assert.match(uncertainZeroHtml, /UNCERTAINTY INDICATOR/);
+  assert.match(uncertainZeroHtml, /Missing helper definition prevents full verification\./);
+  assert.match(uncertainZeroHtml, /Possible index error on empty slice/);
+  assert.match(uncertainZeroHtml, />0\/10</);
 });
 
 test('CodingResultsView displays unavailable banner cleanly on submissionError', () => {
   const errHtml = renderToStaticMarkup(
     React.createElement(CodingResultsView, {
       result: null,
-      submissionError: 'AI code evaluation is temporarily unavailable.',
+      submissionError: 'AI code analysis is temporarily unavailable.',
     })
   );
-  assert.match(errHtml, /Evaluation Unavailable/);
-  assert.match(errHtml, /AI code evaluation is temporarily unavailable\./);
-  assert.doesNotMatch(errHtml, /AI Review Passed/);
+  assert.match(errHtml, /Analysis Unavailable/);
+  assert.match(errHtml, /AI code analysis is temporarily unavailable\./);
+  assert.doesNotMatch(errHtml, /AI Static Analysis: Logically Sound/);
 });
